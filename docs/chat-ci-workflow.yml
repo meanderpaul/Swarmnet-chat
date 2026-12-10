@@ -2,13 +2,13 @@ name: SwarmNet Chat CI
 
 on:
   push:
-    branches: [main, chat-0.10-interface]
+    branches: [main, 'chat-*']
     tags: ['v*']
   pull_request:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish the v0.10.0 GitHub Release after CI passes
+        description: Publish the v0.10.1 GitHub Release after CI passes
         required: false
         default: false
         type: boolean
@@ -21,8 +21,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  CHAT_VERSION: '0.10.0'
-  RELEASE_TAG: 'v0.10.0'
+  CHAT_VERSION: '0.10.1'
+  RELEASE_TAG: 'v0.10.1'
   LIBP2P: 'github.com/libp2p/go-libp2p@v0.52.0'
   KADDHT: 'github.com/libp2p/go-libp2p-kad-dht@v0.43.1'
 
@@ -102,7 +102,8 @@ jobs:
             'chat_app.py','chat_update.py','chat_page.html','chat_window.py','chat_state.py',
             'chat_version.py','chat_installer.py','SwarmNetChat.cs','swarmnet.py',
             'requirements-node.txt','requirements-node-amd.txt','build-flavor.txt',
-            'swarmnet_core\portal.py','swarmnet_core\roles.py','assets\swarmnet.ico'
+            'swarmnet_core\portal.py','swarmnet_core\roles.py','swarmnet_core\adapter.py',
+            'swarmnet_core\trainer\diloco.py','swarmnet_core\trainer\lowcomm_trainer.py','assets\swarmnet.ico'
           )
           foreach ($rel in $required) {
             if (-not (Test-Path (Join-Path $pkg $rel))) { throw "Missing package file: $rel" }
@@ -151,7 +152,8 @@ jobs:
           import pystray
           import PIL
           import swarmnet_core.portal
-          print('bundled Python Tk/tray/portal ok')
+          import swarmnet_core.adapter
+          print('bundled Python Tk/tray/portal/adapter ok')
           '@
           $verify | Set-Content verify_bundled_python.py -Encoding utf8
           & "$py\python.exe" verify_bundled_python.py
@@ -169,7 +171,7 @@ jobs:
             throw "SwarmNetChat.exe didn't build"
           }
           $fileVersion = (Get-Item dist\SwarmNetChat\SwarmNetChat.exe).VersionInfo.FileVersion
-          if ($fileVersion -ne '0.10.0.0') { throw "Unexpected SwarmNetChat.exe version: $fileVersion" }
+          if ($fileVersion -ne '0.10.1.0') { throw "Unexpected SwarmNetChat.exe version: $fileVersion" }
 
       - name: Build and verify update package
         run: |
@@ -179,14 +181,16 @@ jobs:
           import zipfile
           from pathlib import Path
           manifest = json.loads(Path('dist-update/update.json').read_text())
-          assert manifest['version'] == '0.10.0', manifest
-          assert manifest['file'] == 'SwarmNetChat-update-0.10.0.zip', manifest
+          assert manifest['version'] == '0.10.1', manifest
+          assert manifest['file'] == 'SwarmNetChat-update-0.10.1.zip', manifest
           with zipfile.ZipFile(Path('dist-update') / manifest['file']) as z:
               names = set(z.namelist())
               assert z.read('build-flavor.txt') == b'chat\n'
           required = {
               'build-flavor.txt', 'chat_window.py', 'chat_state.py', 'chat_version.py',
               'swarmnet_core/roles.py', 'swarmnet_core/meshlink.py', 'swarmnet_core/node.py',
+              'swarmnet_core/adapter.py', 'swarmnet_core/trainer/diloco.py',
+              'swarmnet_core/trainer/lowcomm_trainer.py',
           }
           missing = required - names
           assert not missing, f'missing update files: {sorted(missing)}'
@@ -203,6 +207,11 @@ jobs:
           node = Path('dist/SwarmNetChat/swarmnet_core/node.py').read_text()
           assert 'pipe_open' in meshlink and 'own_pin' in meshlink
           assert 'mesh_pin' in node and 'swarm_view.json' in node
+          chat_app = Path('dist/SwarmNetChat/chat_app.py').read_text()
+          installer = Path('dist/SwarmNetChat/chat_installer.py').read_text()
+          assert 'mesh" / "swarm.json").exists()' not in chat_app
+          assert 'Paste the SwarmNet invite' + ' code' not in installer
+          assert 'no invite code' in installer
           print(json.dumps(manifest, indent=1))
           '@
           $verify | Set-Content verify_update.py -Encoding utf8
@@ -243,24 +252,24 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: swarmnet-chat-0.10.0
+          name: swarmnet-chat-0.10.1
           path: |
             SwarmNetChat-windows.zip
-            dist-update/SwarmNetChat-update-0.10.0.zip
+            dist-update/SwarmNetChat-update-0.10.1.zip
             dist-update/update.json
           if-no-files-found: error
 
   publish:
-    name: Publish v0.10.0 release
+    name: Publish v0.10.1 release
     needs: windows
     if: >-
-      github.ref == 'refs/tags/v0.10.0' ||
+      github.ref == 'refs/tags/v0.10.1' ||
       (github.event_name == 'workflow_dispatch' && inputs.publish)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: swarmnet-chat-0.10.0
+          name: swarmnet-chat-0.10.1
           path: release-assets
       - name: Create or update GitHub Release
         env:
@@ -268,7 +277,9 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           cat > release-notes.md <<'EOF'
-          SwarmNet Chat 0.10.0 is the first separately versioned grouped Chat interface update. It is compatible with Desktop/Core 0.9.48 or newer.
+          SwarmNet Chat 0.10.1 fixes the stale invite-code flow. It is compatible with Desktop/Core 0.9.49 or newer.
+
+          There is one open SwarmNet swarm and no invite code. A fresh PC joins automatically. An old swarm.json only contributes relay/bootstrap addresses; its old private key is ignored, so nobody is trapped in a side swarm. Anyone running SwarmNet can join the one swarm.
 
           Included updates, each fully implemented:
 
@@ -278,20 +289,22 @@ jobs:
           - Agent/model/adapter/Graphify rollout notice from real coordinator serving, update, Graphify, or Chat updater state.
           - Training progress from real coordinator job metrics, or signed public aggregate counts when only the mesh aggregate is reachable.
           - Connector alignment with mesh-first Core, including coordinator peering and pin-addressed pipe tunnel support in the bundled mesh program.
+          - Open-swarm mesh membership with no invite prompt on a fresh install.
+          - Shared runtime alignment for low-communication training assignments and per-stage adapter shards in split serving.
           - Chat-only package flavor guard. The package contains no Dashboard, coordinator, or panel files.
 
-          Coin, staking, voting, and voice companion are deferred from Chat 0.10.0, not stubbed.
+          Coin, staking, voting, and voice companion are deferred from Chat 0.10, not stubbed.
 
-          Install: download **SwarmNetChat-windows.zip**, unzip it, double-click **Install SwarmNet Chat**, and paste the SwarmNet invite code you were given. The download includes its own Python with Tk support and the mesh program.
+          Install: download **SwarmNetChat-windows.zip**, unzip it, and double-click **Install SwarmNet Chat**. No invite code is needed. The download includes its own Python with Tk support and the mesh program.
           EOF
           find release-assets -type f -print
           windows_zip=$(find release-assets -name SwarmNetChat-windows.zip -print -quit)
-          update_zip=$(find release-assets -name SwarmNetChat-update-0.10.0.zip -print -quit)
+          update_zip=$(find release-assets -name SwarmNetChat-update-0.10.1.zip -print -quit)
           update_json=$(find release-assets -name update.json -print -quit)
           test -n "$windows_zip" && test -n "$update_zip" && test -n "$update_json"
           if gh release view "$RELEASE_TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
             gh release edit "$RELEASE_TAG" --repo "$GH_REPO" \
-              --title 'SwarmNet Chat 0.10.0' \
+              --title 'SwarmNet Chat 0.10.1' \
               --notes-file release-notes.md \
               --latest
             gh release upload "$RELEASE_TAG" --repo "$GH_REPO" --clobber \
@@ -301,7 +314,7 @@ jobs:
           else
             gh release create "$RELEASE_TAG" --repo "$GH_REPO" \
               --target "$GITHUB_SHA" \
-              --title 'SwarmNet Chat 0.10.0' \
+              --title 'SwarmNet Chat 0.10.1' \
               --notes-file release-notes.md \
               --latest \
               "$windows_zip" \

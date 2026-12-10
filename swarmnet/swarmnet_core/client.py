@@ -46,11 +46,12 @@ def run_client(invite: str | None = None, port: int = 8471, model: str = "swarmn
     if not exe.exists():
         raise SystemExit("The SwarmNet mesh is not built yet. Run setup again, then retry.")
 
-    if invite:
-        print("Joining SwarmNet...")
-        result = subprocess.run([str(exe), "join", invite], check=False)
-        if result.returncode != 0:
-            raise SystemExit("That invite was not accepted.")
+    # One open swarm, no invite code. The optional argument is accepted only so older scripts keep
+    # working; the mesh ignores any old private key and keeps only relay/bootstrap addresses.
+    cmd = [str(exe), "join"] + ([invite] if invite else [])
+    result = subprocess.run(cmd, check=False)
+    if result.returncode != 0:
+        raise SystemExit("SwarmNet could not prepare the mesh on this PC.")
 
     mesh_process = None
     if not mesh_api_ready():

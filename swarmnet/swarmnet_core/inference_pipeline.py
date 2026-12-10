@@ -125,6 +125,33 @@ class Driver:
             pass
 
 
+def apply_adapter_shard(base, spec: dict):
+    """Put this stage's slice of the adapter on its layers. Refuses, never serves the raw model, if it can't.
+
+    The slice is cut from the whole adapter by layer number (adapter.shard_adapter_state), so a split model
+    answers like a PC holding a full copy. The adapter folder must be on this PC (or a Hugging Face repo)."""
+    from . import adapter as ad
+    check = ad.validate_adapter(spec["adapter"], spec["model"])
+    if not check["ok"]:
+        raise RuntimeError(check["reason"])
+    folder = ad.adapter_folder(spec["adapter"])
+    state = ad.load_adapter_state(folder)
+    ad.check_shardable(state, int(spec.get("num_layers") or 10 ** 6))
+    shard = ad.shard_adapter_state(state, spec["layer_start"], spec["layer_end"])
+    if not shard:
+        raise RuntimeError(f"the adapter has no weights for layers {spec['layer_start']}-{spec['layer_end'] - 1}; "
+                           "refusing to serve this part of the model without it")
+    from peft import LoraConfig, get_peft_model, set_peft_model_state_dict
+    cfg = LoraConfig.from_pretrained(str(folder))
+    model = get_peft_model(base, cfg)
+    res = set_peft_model_state_dict(model, shard)
+    bad = list(getattr(res, "unexpected_keys", None) or [])
+    if bad:
+        raise RuntimeError(f"the adapter slice doesn't fit this part of the model ({bad[0]})")
+    model.eval()
+    return model.base_model.model
+
+
 # ---------------------------------------------------------------- the GPU side (PyTorch)
 class TorchStage:
     """This PC's slice of the model in 4-bit, with its own conversation memory (KV cache)."""
@@ -154,6 +181,9 @@ class TorchStage:
             kw["torch_dtype"] = kw.pop("dtype")
             base = AutoModelForCausalLM.from_pretrained(str(stage_dir), **kw)
         base.eval()
+        if spec.get("adapter"):
+            progress("applying this PC's slice of the adapter")
+            base = apply_adapter_shard(base, spec)
         extras = load_file(str(stage_dir / "extras.safetensors"), device="cuda:0") \
             if (stage_dir / "extras.safetensors").exists() else {}
         self.torch = torch

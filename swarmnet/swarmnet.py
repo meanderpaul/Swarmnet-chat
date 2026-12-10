@@ -65,7 +65,7 @@ def main() -> None:
     f.add_argument("--timeout", type=float, default=6)
     f.add_argument("--mesh", action="store_true", help="also ask the local mesh program whether it found the coordinator")
 
-    mp = sub.add_parser("mesh", help="run the libp2p mesh program (init / join / run / status / send / invite)")
+    mp = sub.add_parser("mesh", help="run the libp2p mesh program (run / status / send)")
     mp.add_argument("mesh_args", nargs=argparse.REMAINDER)
 
     po = sub.add_parser("portal", help="run the local SwarmNet model interface (access through libp2p)")
@@ -77,8 +77,8 @@ def main() -> None:
     po.add_argument("--max-tokens", type=int, default=4096)
     po.add_argument("--requests-per-minute", type=int, default=60)
 
-    cl = sub.add_parser("client", help="join SwarmNet and open the local model chat through libp2p")
-    cl.add_argument("--invite", help="SwarmNet invite code (needed only the first time)")
+    cl = sub.add_parser("client", help="open the local model chat through libp2p; SwarmNet has one open swarm and no invite code")
+    cl.add_argument("--invite", help=argparse.SUPPRESS)  # older scripts only; never required
     cl.add_argument("--port", type=int, default=8471)
     cl.add_argument("--model", default="swarmnet")
     cl.add_argument("--no-open", action="store_true", help="do not open the browser automatically")
@@ -131,7 +131,7 @@ def main() -> None:
             from swarmnet_core.meshlink import MeshLink
             home = Path(os.environ.get("SWARMNET_HOME", Path.home() / ".swarmnet"))
             print("The mesh found the coordinator over the internet." if MeshLink(home).coordinator_found()
-                  else "The mesh has not found a coordinator (is this PC in the swarm and is the mesh running?).")
+                  else "The mesh has not found a coordinator (is the mesh running?).")
         sys.exit(0 if found else 1)
     if a.cmd == "client":
         from swarmnet_core.client import run_client

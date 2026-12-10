@@ -198,7 +198,9 @@ class Node:
             self.paths["status"].unlink()
         except OSError:
             pass
-        module = "swarmnet_core.trainer.sim_trainer" if self.simulate else "swarmnet_core.trainer.stage_trainer"
+        module = ("swarmnet_core.trainer.sim_trainer" if self.simulate
+                  else "swarmnet_core.trainer.lowcomm_trainer" if assignment.get("mode") == "lowcomm"
+                  else "swarmnet_core.trainer.stage_trainer")
         cmd = [sys.executable, "-u", "-m", module,
                "--assignment", str(self.paths["assignment"]),
                "--status-file", str(self.paths["status"]),

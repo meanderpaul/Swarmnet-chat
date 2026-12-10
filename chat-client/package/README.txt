@@ -3,7 +3,7 @@ SwarmNet Chat for Windows
 
 1. Unzip this folder anywhere (Downloads is fine).
 2. Double-click "Install SwarmNet Chat".
-3. Read the note about GPU sharing, press Enter, and paste your SwarmNet invite code.
+3. Read the note about GPU sharing and press Enter. There is no invite code: this PC joins SwarmNet automatically.
 
 SwarmNet Chat installs into %LOCALAPPDATA%\SwarmNetChat, adds itself to the Start menu
 and desktop, and starts quietly when you log in. After installing, this unzipped folder

@@ -145,10 +145,13 @@ class MeshKeeper(threading.Thread):
     def exe(self) -> Path:
         return APP / "bin" / ("swarmnet-mesh.exe" if WIN else "swarmnet-mesh")
 
+    def should_start(self) -> bool:
+        # One open swarm, no invite code and no swarm.json gate: a fresh PC joins by running the mesh.
+        return self.exe().exists()
+
     def run(self) -> None:
         while not self.stopping:
-            joined = (data_dir() / "mesh" / "swarm.json").exists()
-            if joined and self.exe().exists() and (self.proc is None or self.proc.poll() is not None):
+            if self.should_start() and (self.proc is None or self.proc.poll() is not None):
                 if self.proc is not None:
                     log(f"mesh stopped (code {self.proc.returncode}); restarting")
                 env = dict(os.environ, SWARMNET_HOME=str(data_dir()))
@@ -190,7 +193,9 @@ class GpuShare(threading.Thread):
 
     @staticmethod
     def joined() -> bool:
-        return (data_dir() / "mesh" / "swarm.json").exists()
+        # There is one open SwarmNet swarm. No invite code, and an old swarm.json
+        # cannot trap this PC in a side swarm: the mesh ignores its old key.
+        return True
 
     @staticmethod
     def presence_only() -> bool:
@@ -213,7 +218,7 @@ class GpuShare(threading.Thread):
         # Start on the mesh route even before a coordinator is visible. The
         # node agent heartbeats through libp2p and retries as coordinators
         # come and go; waiting for discovery first hid off-network PCs.
-        return MESH_ROUTE if self.joined() else ""
+        return MESH_ROUTE
 
     @staticmethod
     def mesh_has_coordinator() -> bool:
@@ -253,8 +258,7 @@ class GpuShare(threading.Thread):
 
     def step(self) -> None:
         if not self.enabled():
-            self.state, self.reason = "not_joined", "This PC has not joined a swarm yet"
-            self.stop_node("not joined to a swarm")
+            self.state, self.reason = "waiting_for_coordinator", "Node: waiting for a coordinator to come online"
             return
         if (self.proc is not None and self.proc.poll() is None
                 and self.node_presence_only is not None
@@ -284,7 +288,7 @@ class GpuShare(threading.Thread):
         self.next_search = time.time() + self.REDISCOVER_S
         coord = self.discover()
         if not coord:
-            self.state, self.reason = "not_joined", "This PC has not joined a swarm yet"
+            self.state, self.reason = "waiting_for_coordinator", "Node: waiting for a coordinator to come online"
             return
         self.coordinator, self.unreachable = coord, 0
         cfg = load_cfg()
@@ -306,8 +310,6 @@ class GpuShare(threading.Thread):
             state, text = "paused", "Node: paused (chat-only presence may still heartbeat)"
         elif conn.get("error") and "incompatible" in str(conn["error"]).lower():
             state, text = "incompatible", f"Node: chat-only, incompatible ({conn['error']})"
-        elif not self.joined():
-            state, text = "not_joined", "Node: not joined yet"
         elif fresh and conn.get("state") == "connected":
             where = "over the internet" if conn.get("transport") == "mesh" else "on this network"
             kind = "chat-only" if conn.get("presence_only") else "GPU sharing"

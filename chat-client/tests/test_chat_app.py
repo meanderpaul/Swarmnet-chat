@@ -26,8 +26,7 @@ class TempData(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         os.environ["SWARMNET_CHAT_DATA"] = self.tmp.name
-        mesh = Path(self.tmp.name) / "mesh"; mesh.mkdir()
-        (mesh / "swarm.json").write_text('{"key":"00"}')   # joined swarm by default
+        # Fresh PC: no mesh/swarm.json. One open swarm means Chat still joins.
 
     def tearDown(self):
         os.environ.pop("SWARMNET_CHAT_DATA", None)
@@ -275,3 +274,65 @@ class FileUploadAndCanvasTests(unittest.TestCase):
             self.assertRegex(self.page, r"const RUNS = /[^\n]*\b" + ext + r"\b")
         self.assertIn("nothing here is run", self.page)
         self.assertIn("untrusted data to review as text", self.page)
+
+
+class FreshInstallNoInviteTests(TempData):
+    def test_fresh_pc_is_joined_and_discovers_mesh_without_swarm_json(self):
+        self.assertFalse((Path(self.tmp.name) / "mesh" / "swarm.json").exists())
+        self.assertTrue(chat_app.GpuShare.joined())
+        self.assertTrue(chat_app.GpuShare().enabled())
+        import swarmnet_core.discovery as disc
+        real = disc.find_coordinators
+        disc.find_coordinators = lambda timeout=6.0: []
+        try:
+            self.assertEqual(chat_app.GpuShare().discover(), "mesh")
+        finally:
+            disc.find_coordinators = real
+        self.assertNotEqual(chat_app.GpuShare().status()["state"], "not_joined")
+
+    def test_mesh_keeper_starts_without_swarm_json(self):
+        keeper = chat_app.MeshKeeper()
+        exe = Path(self.tmp.name) / "swarmnet-mesh"
+        exe.write_text("fake")
+        keeper.exe = lambda: exe
+        self.assertTrue(keeper.should_start())
+
+    def test_installer_join_never_asks_for_invite(self):
+        import chat_installer
+        calls = []
+        class R:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+        old_exe, old_data, old_ask = chat_installer.MESH_EXE, chat_installer.DATA, chat_installer.ask
+        exe = Path(self.tmp.name) / "swarmnet-mesh.exe"
+        exe.write_text("fake")
+        chat_installer.MESH_EXE = exe
+        chat_installer.DATA = Path(self.tmp.name)
+        chat_installer.ask = lambda *a, **k: (_ for _ in ()).throw(AssertionError("installer asked a question"))
+        real_run = chat_installer.subprocess.run
+        chat_installer.subprocess.run = lambda cmd, **kw: (calls.append((cmd, kw)), R())[1]
+        try:
+            chat_installer.join_swarm(None, False)
+            chat_installer.join_swarm("swarmnet:old-code", False)
+        finally:
+            chat_installer.subprocess.run = real_run
+            chat_installer.MESH_EXE, chat_installer.DATA, chat_installer.ask = old_exe, old_data, old_ask
+        self.assertEqual(calls[0][0], [str(exe), "join"])
+        self.assertEqual(calls[1][0], [str(exe), "join", "swarmnet:old-code"])
+        self.assertEqual(calls[0][1]["env"]["SWARMNET_HOME"], self.tmp.name)
+
+    def test_no_invite_prompt_in_installer_or_docs(self):
+        root = HERE.parent
+        texts = {
+            "installer": (HERE / "chat_installer.py").read_text(),
+            "readme": (root / "README.md").read_text(),
+            "chat readme": (HERE / "README.md").read_text(),
+            "package readme": (HERE / "package" / "README.txt").read_text(),
+            "setup": (HERE / "setup-chat.cmd").read_text(),
+            "workflow": (root / ".github" / "workflows" / "chat-ci.yml").read_text(),
+        }
+        for name, text in texts.items():
+            self.assertNotIn("Paste the SwarmNet invite code", text, name)
+            self.assertNotIn("paste your SwarmNet invite code", text, name)
+            self.assertNotIn("--invite <code>", text, name)

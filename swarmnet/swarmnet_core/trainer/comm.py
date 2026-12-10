@@ -50,7 +50,7 @@ def _recv_exact(sock: socket.socket, n: int, who: str) -> bytearray:
         try:
             k = sock.recv_into(view[got:], min(n - got, 4 * 1024 * 1024))
         except socket.timeout:
-            raise LinkError(f"{who} sent nothing for {IO_TIMEOUT_S // 60} minutes; it has probably stopped") from None
+            raise LinkError(f"{who} sent nothing for a long time; it has probably stopped") from None
         except OSError as e:
             raise LinkError(f"lost the connection to {who} ({e})") from None
         if k == 0:
@@ -300,6 +300,25 @@ class Pipe:
         if h.get("op") != op or len(h.get("v") or []) != len(vals):
             raise LinkError(f"{self._who(0)} is out of step")
         return [float(x) for x in h["v"]]
+
+    # -- star exchange through rank 0 (used by low-communication training)
+    def ctrl_send(self, header: dict, payload: bytes | memoryview = b"") -> None:
+        send_frame(self.ctrl, header, payload, self._who(0))
+
+    def ctrl_recv(self) -> tuple[dict, bytearray]:
+        return recv_frame(self.ctrl, self._who(0))
+
+    def hub_recv(self, r: int) -> tuple[dict, bytearray]:
+        return recv_frame(self.ctrl_peers[r], self._who(r))
+
+    def hub_send(self, r: int, header: dict, payload: bytes | memoryview = b"") -> None:
+        send_frame(self.ctrl_peers[r], header, payload, self._who(r))
+
+    def set_timeout(self, seconds: float) -> None:
+        """Low-communication rounds are long; let the control links wait that long for each other."""
+        for s in [self.ctrl, *self.ctrl_peers.values()]:
+            if s is not None:
+                s.settimeout(seconds)
 
     def barrier(self) -> None:
         self.all_reduce([0.0], "max")

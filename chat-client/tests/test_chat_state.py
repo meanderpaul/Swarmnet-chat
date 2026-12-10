@@ -20,7 +20,7 @@ def test_real_network_rollout_and_training(tmp_path):
                       "metrics":[{"t":100,"step":10,"loss":2.0},{"t":160,"step":20,"loss":1.5}],"best_loss":1.5},
                "serve":{"serving":True,"model":"Qwen/Qwen3-8B","adapter":"merged-adapter"}}
     state = app_state(tmp_path, {"state":"connected"}, {"ready":False}, network)
-    assert state["chat_version"] == "0.10.0"
+    assert state["chat_version"] == "0.10.1"
     assert state["rollout"]["available"] and "merged-adapter" in state["rollout"]["changes"]
     assert state["training"]["percent"] == 20.0
     assert "minutes remaining" in state["training"]["projected_range"]

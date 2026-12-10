@@ -1,8 +1,9 @@
 """Installer for SwarmNet Chat (Windows). Run it through setup-chat.cmd.
 
-  setup-chat.cmd                     install or update (keeps your chats out: there are none on disk)
-  setup-chat.cmd --invite <code>     join the swarm without being asked
+  setup-chat.cmd                     install or update
   setup-chat.cmd --no-gpu            chat only, never share the GPU
+
+There is one open SwarmNet swarm and no invite code. A fresh PC joins automatically.
   setup-chat.cmd --uninstall         remove SwarmNet Chat
 
 Installs for the current user (no admin needed except one firewall prompt) into
@@ -183,26 +184,25 @@ def python_env(gpu: bool) -> bool:
     return True
 
 
-def join_swarm(invite: str | None, yes: bool) -> None:
+def join_swarm(invite: str | None = None, yes: bool = False) -> None:
+    """Prepare the one open swarm. Never ask for an invite code.
+
+    ``invite`` is accepted only so older scripts do not break. The mesh program
+    ignores any old private key in it and keeps only relay/bootstrap addresses.
+    Running join with no argument also rewrites an old swarm.json to the public
+    swarm while preserving its relay/bootstrap addresses.
+    """
     step("Join SwarmNet")
-    if (DATA / "mesh" / "swarm.json").exists() and not invite:
-        ok("already joined")
-        return
     if not MESH_EXE.exists():
         warn("No mesh program, so joining has to wait until setup is run again.")
         return
-    if not invite:
-        print("    Paste the SwarmNet invite code you were given (it starts with 'swarmnet:').")
-        invite = ask("Invite code", "", yes)
-    if not invite:
-        warn("No invite code, so chat can't reach the model yet. Run setup-chat.cmd --invite <code> later.")
-        return
     env = dict(os.environ, SWARMNET_HOME=str(DATA))
-    r = subprocess.run([str(MESH_EXE), "join", invite.strip()], env=env, capture_output=True, text=True)
+    cmd = [str(MESH_EXE), "join"] + ([invite.strip()] if invite and invite.strip() else [])
+    r = subprocess.run(cmd, env=env, capture_output=True, text=True)
     if r.returncode != 0:
-        warn("That invite code wasn't accepted: " + (r.stderr or r.stdout).strip()[:200])
+        warn("SwarmNet could not prepare the mesh: " + (r.stderr or r.stdout).strip()[:200])
         return
-    ok("joined")
+    ok("joined the one SwarmNet swarm (no invite code)")
 
 
 def firewall() -> None:
@@ -313,7 +313,7 @@ def uninstall(yes: bool) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(prog="setup-chat")
-    ap.add_argument("--invite", help="SwarmNet invite code")
+    ap.add_argument("--invite", help=argparse.SUPPRESS)  # older scripts only; never required or asked for
     ap.add_argument("--no-gpu", action="store_true", help="chat only; never share this PC's GPU")
     ap.add_argument("--uninstall", action="store_true")
     ap.add_argument("--yes", action="store_true", help="don't ask questions")

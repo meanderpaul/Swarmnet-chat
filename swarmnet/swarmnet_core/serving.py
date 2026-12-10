@@ -12,9 +12,8 @@ your internet connection, and a PC joins the swarm as a provider only once its m
 Training and the PC's owner come first: serving pauses while a training stage runs here, while a
 game uses the GPU, on battery, and when you pause the PC.
 
-The dashboard can also ask this PC to create a swarm, join one with an invite code, or show the
-invite code. Those run the mesh program's own ``init`` / ``join`` commands; nothing here runs
-anything sent over the network.
+There is one open SwarmNet swarm and no invite code. A PC with the mesh program built is already
+in it; nothing here runs anything sent over the network.
 """
 
 from __future__ import annotations
@@ -96,14 +95,9 @@ class Serving:
 
     # ---------- what the dashboard sees ----------
     def mesh_info(self) -> dict:
-        sw = self.home / "mesh" / "swarm.json"
-        info = {"built": mesh_bin().exists(), "joined": sw.exists()}
-        if sw.exists():
-            try:
-                info["swarm"] = json.loads(sw.read_text()).get("name", "")
-            except (OSError, ValueError):
-                pass
-        return info
+        # One swarm, no invite: a PC with the mesh program built is in it.
+        built = mesh_bin().exists()
+        return {"built": built, "joined": built, "swarm": "SwarmNet"}
 
     def coordinator_upstream(self) -> str:
         """Set by the dashboard process on this PC when it hosts the swarm's internet door (see coordinator.py)."""
@@ -255,7 +249,7 @@ class Serving:
     # ---------- split: this PC holds a slice of a model too big for any one GPU ----------
     def _tick_split(self, want: dict) -> None:
         st = want["stage"]
-        spec = ("split", want["key"], st["rank"], tuple(want["addrs"]))
+        spec = ("split", want["key"], st["rank"], tuple(want["addrs"]), want.get("adapter", ""))
         if spec != self.running_spec:
             self.stop_all()
             self.running_spec, self.retry_at, self.last_error = spec, 0.0, ""
@@ -279,6 +273,7 @@ class Serving:
                 "model": want["model"], "rank": st["rank"], "world": want["world"], "addrs": want["addrs"],
                 "port": want["port"], "key": want["key"], "layer_start": st["layer_start"],
                 "layer_end": st["layer_end"], "first": st["first"], "last": st["last"],
+                "adapter": want.get("adapter", ""), "num_layers": int(want.get("num_layers") or 0),
                 "work_dir": str(self.log_dir / "work"), "api_port": SERVE_PORT, "max_context": 4096,
                 "system_prompt_file": str(self.prompt_file)}))
             try:
@@ -417,26 +412,8 @@ class Serving:
         try:
             if not exe.exists():
                 res["message"] = "The mesh program isn't built on this PC. Run setup again."
-            elif act["action"] == "invite":
-                res.update(ok=True, message="Invite code ready on the dashboard.", invite=self.invite_code())
-            else:
-                cmd = ([str(exe), "init", "--name", act.get("name") or "my-swarm"] if act["action"] == "create"
-                       else [str(exe), "join", act.get("invite", "")])
-                r = subprocess.run(cmd, capture_output=True, text=True, timeout=60,
-                                   **({"creationflags": subprocess.CREATE_NO_WINDOW} if WIN else {}))
-                out = (r.stderr or r.stdout or "").strip().splitlines()
-                if r.returncode == 0:
-                    sw = self.mesh_info().get("swarm", "")
-                    res.update(ok=True, message=(f"Created swarm '{sw}'." if act["action"] == "create"
-                                                 else f"Joined swarm '{sw}'."))
-                    if act["action"] == "create":
-                        res["invite"] = self.invite_code()
-                    _stop(self.mesh_proc)        # restart the mesh on the new swarm
-                    self.mesh_proc = None
-                    self._stop_link()
-                else:
-                    msg = out[0] if out else f"failed (code {r.returncode})"
-                    res["message"] = msg.removeprefix("error: ")
+            else:           # create / join / invite: there is one swarm and no invite code, so nothing to do
+                res.update(ok=True, message="There is one swarm and no invite code: this PC is already in it.")
         except FileNotFoundError:
             res["message"] = "This PC isn't in a swarm yet."
         except Exception as e:

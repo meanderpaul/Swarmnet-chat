@@ -261,6 +261,47 @@ def make_plan(config: dict, nodes: list[NodeBudget], model_name: str = "",
     return plan
 
 
+def make_lowcomm_plan(config: dict, nodes: list[NodeBudget], model_name: str = "",
+                      ts: TrainSettings | None = None) -> Plan:
+    """Low-communication plan: every PC that fits the whole model trains its own copy and the copies are
+    merged now and then (DiLoCo style). Rank 0 reads the dataset, so it must be a PC that has it."""
+    ts = ts or TrainSettings()
+    shape = ModelShape.from_config(config)
+    mm = MemoryModel(shape, ts)
+    plan = Plan(False, "", model_name, round(shape.total_params() / 1e9, 2), settings=asdict(ts))
+    need = mm.stage_bytes(shape.layers, True, True) / GB
+    able = [nb for nb in nodes if nb.can_train]
+    for nb in able:
+        plan.single_node.append({"node_id": nb.node_id, "name": nb.name, "need_gb": round(need, 2),
+                                 "budget_gb": round(nb.budget_gb, 2), "fits": need <= nb.budget_gb})
+    fits = [nb for nb in able if need <= nb.budget_gb]
+    if not able:
+        plan.message = "No training-capable nodes online."
+        return plan
+    if not fits:
+        plan.message = (f"Low-communication training needs the whole model on each PC: about {need:.1f} GB, and no "
+                        "PC offers that. Use the pipeline mode to split the model, pick a smaller model, "
+                        "or shorten seq_len.")
+        return plan
+    leaders = [nb for nb in fits if nb.can_lead]
+    if not leaders:
+        plan.message = ("Only PCs that joined over the internet can hold the whole model. One PC on your own "
+                        "network (with the data folder) must take part: it reads the dataset and merges the copies.")
+        return plan
+    lead = max(leaders, key=lambda x: x.budget_gb)
+    order = [lead] + sorted((nb for nb in fits if nb is not lead), key=lambda x: -x.budget_gb)
+    for i, nb in enumerate(order):
+        plan.stages.append(Stage(i, nb.node_id, nb.name, 0, shape.layers, i == 0, i == 0,
+                                 round(need, 2), round(nb.budget_gb, 2)))
+    skipped = len(able) - len(fits)
+    plan.ok = True
+    plan.settings["mode"] = "lowcomm"
+    plan.message = (f"Low-communication: {len(order)} PC(s) each train the whole model and merge every few steps "
+                    f"({need:.1f} GB each, only small int8 updates cross the internet)."
+                    + (f" {skipped} PC(s) are too small for the whole model and sit this one out." if skipped else ""))
+    return plan
+
+
 def fetch_hf_config(repo: str, token: str | None = None) -> dict:
     url = f"https://huggingface.co/{repo}/resolve/main/config.json"
     req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"} if token else {})

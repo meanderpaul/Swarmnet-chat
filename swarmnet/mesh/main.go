@@ -17,8 +17,8 @@
 //
 // Commands:
 //
-//	swarmnet-mesh init  --name <swarm>      create a swarm (prints an invite code)
-//	swarmnet-mesh join  <invite-code>        join a swarm
+//	swarmnet-mesh init                       (nothing to do: there is one swarm and everyone is in it)
+//	swarmnet-mesh join  [anything]           (same; kept so older scripts keep working)
 //	swarmnet-mesh run   [--name <pc>]        run the node (prints connections live)
 //	    --coordinator-upstream http://127.0.0.1:8470   (dashboard PC only) accept PCs that join
 //	                                          over the internet and announce this PC on the DHT
@@ -91,7 +91,7 @@ var allowedTypes = map[string]bool{"text": true, "ping": true}
 type swarmConfig struct {
 	Version   int      `json:"v"`
 	Name      string   `json:"name"`
-	Key       string   `json:"key"` // 32 random bytes, hex. Secret: anyone with it can join.
+	Key       string   `json:"key"` // 32 bytes, hex. The one public swarm's key: it is the same for everyone.
 	Bootstrap []string `json:"bootstrap,omitempty"`
 	Relays    []string `json:"relays,omitempty"` // SwarmNet relays to always use (multiaddrs with /p2p/<id>)
 }
@@ -125,19 +125,25 @@ func randHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
+// There is exactly one swarm and no invite code: every SwarmNet program (dashboards, nodes, chat windows)
+// derives the same key from this fixed phrase, so they all find each other. The key is public, so it proves
+// nothing about who is on the other end: everything that arrives over the mesh is checked as untrusted data
+// (see nodeproto.go, coordproto.go, pipeproto.go). An older swarm.json only contributes its relay and
+// bootstrap addresses; its old private key is ignored so nobody ends up in a side swarm.
+func publicSwarm() *swarmConfig {
+	h := sha256.Sum256([]byte("swarmnet-public-swarm-v1"))
+	return &swarmConfig{Version: 1, Name: "SwarmNet", Key: hex.EncodeToString(h[:])}
+}
+
 func loadSwarm() (*swarmConfig, error) {
-	b, err := os.ReadFile(filepath.Join(homeDir(), "swarm.json"))
-	if err != nil {
-		return nil, errors.New("not in a swarm yet: run `swarmnet-mesh init --name <name>` on the first PC, then `swarmnet-mesh join <invite>` on the others")
+	c := publicSwarm()
+	if b, err := os.ReadFile(filepath.Join(homeDir(), "swarm.json")); err == nil {
+		var old swarmConfig
+		if json.Unmarshal(b, &old) == nil {
+			c.Bootstrap, c.Relays = old.Bootstrap, old.Relays
+		}
 	}
-	var c swarmConfig
-	if err := json.Unmarshal(b, &c); err != nil {
-		return nil, err
-	}
-	if len(c.Key) != 64 {
-		return nil, errors.New("swarm.json has an invalid key")
-	}
-	return &c, nil
+	return c, nil
 }
 
 func saveSwarm(c *swarmConfig) {
@@ -1338,36 +1344,24 @@ func apiGet(path string) []byte {
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Println("usage: swarmnet-mesh init --name <swarm> | join <invite> | run [--model-upstream URL] | status | invite | add-relay <addr> | relay [--public] | version")
+		fmt.Println("usage: swarmnet-mesh run [--model-upstream URL] | status | invite | add-relay <addr> | relay [--public] | version")
 		os.Exit(2)
 	}
 	switch os.Args[1] {
 	case "version":
 		fmt.Println(version)
-	case "init":
-		fs := flag.NewFlagSet("init", flag.ExitOnError)
-		name := fs.String("name", "my-swarm", "swarm name")
-		force := fs.Bool("force", false, "replace an existing swarm")
-		_ = fs.Parse(os.Args[2:])
-		if _, err := loadSwarm(); err == nil && !*force {
-			fail("this PC is already in a swarm (use --force to replace it)")
-		}
-		c := &swarmConfig{Version: 1, Name: sanitize(*name, 40), Key: randHex(32)}
-		saveSwarm(c)
-		loadIdentity()
-		fmt.Printf("Created swarm %q.\n\nInvite code (treat it like a password — anyone with it can join):\n\n%s\n\n", c.Name, encodeInvite(c))
-		fmt.Println("Start this PC with `swarmnet-mesh run`. Invites do not include this PC's addresses by default.")
-	case "join":
-		if len(os.Args) < 3 {
-			fail("usage: swarmnet-mesh join <invite-code>")
-		}
-		c, err := decodeInvite(os.Args[2])
-		if err != nil {
-			fail("%v", err)
+	case "init", "join":
+		// Kept so older scripts and installers don't break. An invite, if one is given, can still carry
+		// relay addresses; its key is ignored.
+		c, _ := loadSwarm()
+		if len(os.Args) > 2 {
+			if inv, err := decodeInvite(os.Args[2]); err == nil {
+				c.Bootstrap, c.Relays = inv.Bootstrap, inv.Relays
+			}
 		}
 		saveSwarm(c)
 		loadIdentity()
-		fmt.Printf("Joined swarm %q. Now run: swarmnet-mesh run\n", c.Name)
+		fmt.Println("There is one SwarmNet swarm and every PC is already in it: no invite code is needed. Now run: swarmnet-mesh run")
 	case "run":
 		run(os.Args[2:])
 	case "relay":

@@ -455,11 +455,13 @@ def build_mesh(force: bool = False) -> bool:
 
 # ---------- desktop app (tray + launcher) ----------
 def internet_choice(flag: str | None, question: str, key: str, yes: bool) -> bool:
-    """The owner's yes/no about sharing over the internet. Off unless they say so (or said so before)."""
+    """The owner's yes/no about sharing over the internet. There is one open swarm, so the default is yes;
+    an earlier explicit answer is kept."""
     try:
-        before = json.loads((HOME / "internet.json").read_text()).get(key) is True
+        before = json.loads((HOME / "internet.json").read_text()).get(key)
+        before = True if not isinstance(before, bool) else before
     except (OSError, ValueError):
-        before = False
+        before = True
     if flag:
         return flag == "yes"
     if yes:
@@ -821,7 +823,7 @@ def main() -> None:
     step("This PC's role")
     role = a.role
     if not role:
-        print("    1) Train — another PC runs the dashboard")
+        print("    1) Train: joins the swarm and finds its dashboards by itself")
         print("    2) Dashboard + train — this PC is the coordinator and also trains")
         print("    3) Dashboard only — no GPU work on this PC")
         print("    4) Mesh test only — just the internet connection test (no GPU libraries)")
@@ -833,10 +835,8 @@ def main() -> None:
         built = build_mesh()
         step("Done")
         if built:
-            print("    Test the internet connection:")
-            print("      on a PC already in the swarm:   swarmnet-mesh invite   (copy the code)")
-            print("      here:                           swarmnet-mesh join <code>")
-            print("                                      swarmnet-mesh run --name <this-pc>")
+            print("    Test the internet connection (there is one swarm and no invite code):")
+            print("      swarmnet-mesh run --name <this-pc>")
             print(f"    The program is {MESH_BIN}")
         return
     node = role in ("node", "both")
@@ -844,7 +844,9 @@ def main() -> None:
     name = re.sub(r"[^A-Za-z0-9_.-]", "-", name)[:40] or "pc"
 
     if role == "node":
-        coord = "mesh" if (a.coordinator or "").strip().lower() == "mesh" else normalise_url(a.coordinator or "")
+        # No dashboard is anyone's parent: a training-only PC finds dashboards over the mesh by itself.
+        # An address is only used when one is given on purpose (--coordinator).
+        coord = "mesh" if (a.coordinator or "").strip().lower() in ("", "mesh") else normalise_url(a.coordinator)
         if not coord:
             print("    Looking for a SwarmNet coordinator on your network…")
             found = [] if DRY else find_coordinators(6)
@@ -871,8 +873,8 @@ def main() -> None:
     if role == "both":
         step("Other networks")
         host_net = internet_choice(a.internet_host,
-            "Let PCs on other networks join this dashboard over the internet (no Tailscale)? Only PCs whose own "
-            "owners choose to share, and only with your swarm's invite code.", "host", a.yes)
+            "Let PCs and chat windows on other networks find this dashboard over the internet (no Tailscale, "
+            "no invite code)? They only join if their own owners chose to share.", "host", a.yes)
     elif role == "node":
         step("Other networks")
         if coord == "mesh":

@@ -12,14 +12,13 @@ the people running SwarmNet. This app is for everyone else.
 
 1. Get the whole repo and keep `chat-client` next to `swarmnet`.
 2. Double-click **`setup-chat.cmd`**.
-3. Read the note about GPU sharing, then press Enter.
-4. Paste the SwarmNet invite code when asked.
+3. Read the note about GPU sharing, then press Enter. There is no invite code: this PC joins the one SwarmNet swarm automatically.
 
 It installs for the current user in `%LOCALAPPDATA%\SwarmNetChat`, adds **SwarmNet
 Chat** to the Start menu and desktop, and starts quietly at every logon. Windows asks
 for permission once, for the firewall.
 
-Options: `setup-chat.cmd --invite <code>`, `--no-gpu` (chat only) and `--uninstall`.
+Options: `--no-gpu` (chat only) and `--uninstall`.
 Updates arrive by themselves (see *Updates* below); running `setup-chat.cmd` again from a newer copy of the repo also works.
 
 ## What the user sees
@@ -45,9 +44,9 @@ Updates arrive by themselves (see *Updates* below); running `setup-chat.cmd` aga
   - pauses for games and other GPU programs and slows down while someone uses the PC;
   - stops on battery;
   - keeps the PC awake only while it is plugged in and working on a job.
-- **Finds the coordinator by itself** on the local network (the full build's beacon),
-  so nobody types an address. If none is found, it looks again every minute.
-  Internet-wide job routing through the mesh comes later.
+- **Finds a coordinator by itself** on the local network or over the internet mesh,
+  so nobody types an address or an invite code. If none is online yet, it keeps
+  registering and retrying as an active node.
 - **Chat-only on some PCs.** A PC with no NVIDIA GPU, or set up with `--no-gpu`, only
   chats.
 - **Never runs code from other PCs.** The app ignores the coordinator's update offers

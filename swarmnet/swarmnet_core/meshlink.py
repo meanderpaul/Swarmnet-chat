@@ -42,7 +42,7 @@ def mesh_dir(home: Path) -> Path:
 # ---------------------------------------------------------------- the owner's internet-sharing choice
 # One small file per PC, read at run time, so a service installed before the feature existed needs no
 # edited flags: ``host`` (this dashboard accepts PCs that join over the internet) and ``link`` (this PC
-# shares itself with a dashboard on another network). Both default to OFF.
+# shares itself with a dashboard on another network). Host defaults on for the one open swarm; link defaults off.
 def internet_path(home: Path) -> Path:
     return Path(home) / "internet.json"
 
@@ -55,9 +55,9 @@ def read_internet(home: Path) -> dict:
     raw = raw if isinstance(raw, dict) else {}
     host = raw.get("host")
     if not isinstance(host, bool):
-        # Never chosen: a PC that has joined a swarm (it holds the swarm's invite) is findable by that swarm's
-        # chat windows and other coordinators; one that never joined stays closed. An explicit choice always wins.
-        host = (Path(home) / "mesh" / "swarm.json").is_file()
+        # Never chosen: there is one swarm and no invite, so a dashboard is findable by the chat windows, nodes
+        # and other dashboards of that swarm. An explicit choice always wins.
+        host = True
     return {"host": host, "link": raw.get("link") is True}
 
 
@@ -289,6 +289,10 @@ def clean_mesh_assignment(a) -> dict:
         "grad_accum": _int(a.get("grad_accum"), 1, 4096, "grad_accum"), "steps": _int(a.get("steps"), 1, 10_000_000, "steps"),
         "lr": _flt(a.get("lr"), 1e-9, 1.0, "lr"), "lora_r": _int(a.get("lora_r"), 1, 512, "lora_r"),
         "lora_alpha": _int(a.get("lora_alpha"), 1, 2048, "lora_alpha"), "save_every": _int(a.get("save_every"), 1, 1_000_000, "save_every"),
+        "mode": a.get("mode") if a.get("mode") in ("pipeline", "lowcomm") else "pipeline",
+        "sync_every": _int(a.get("sync_every", 50), 1, 100000, "sync_every"),
+        "outer_lr": _flt(a.get("outer_lr", 0.7), 0.001, 4.0, "outer_lr"),
+        "outer_momentum": _flt(a.get("outer_momentum", 0.9), 0.0, 0.999, "outer_momentum"),
         "lora_targets": list(targets), "vram_cap_gb": _flt(a.get("vram_cap_gb"), 0.5, 1024, "vram_cap_gb"),
         "resume": bool(a.get("resume")), "ifname": "",
     }

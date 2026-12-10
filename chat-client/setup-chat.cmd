@@ -1,6 +1,6 @@
 @echo off
 REM ===== SwarmNet Chat setup (Windows) =====
-REM Double-click to install or update.  Options: --invite <code>  --no-gpu  --uninstall
+REM Double-click to install or update.  Options: --no-gpu  --uninstall  (no invite code)
 setlocal
 cd /d "%~dp0"
 if not exist "%~dp0..\swarmnet\swarmnet_core\installer.py" echo Keep this chat-client folder next to the swarmnet folder - extract the whole repo - then run setup-chat.cmd again. & pause & exit /b 1

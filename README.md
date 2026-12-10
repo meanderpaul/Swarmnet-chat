@@ -6,7 +6,7 @@ SwarmNet Chat is the light, user-facing Windows app for chatting with a SwarmNet
 
 This repository is now the public source home for the Chat window, its installer, and its updater. The baseline imported here is **SwarmNet Chat 0.9.48**, the last shared-core Chat release. That version number followed the Desktop/Core version count, not a separate Chat-only history.
 
-Chat releases use their own version track. **Chat 0.10.0** is the first separately versioned grouped interface update and is compatible with Desktop/Core 0.9.48 or newer. Included updates, each fully implemented in this grouped release:
+Chat releases use their own version track. **Chat 0.10.1** is compatible with Desktop/Core 0.9.49 or newer. There is one open SwarmNet swarm and no invite code: a fresh PC joins automatically, and an old `swarm.json` only contributes relay/bootstrap addresses. Included Chat 0.10 updates, each fully implemented:
 
 1. Native SwarmNet Chat window with its own icon and app identity, with no Edge, browser fallback, or WebView2.
 2. Saved local conversations with jump, search, rename, context-use warning, split recommendation, and editable summary seed.
@@ -15,9 +15,9 @@ Chat releases use their own version track. **Chat 0.10.0** is the first separate
 5. Training progress from real coordinator job metrics, or signed public aggregate counts when only the mesh aggregate is reachable.
 6. Chat-only package flavor guard and public-repo CI/package proof.
 
-Coin, staking, voting, and voice companion are deferred from Chat 0.10.0, not stubbed.
+Coin, staking, voting, and voice companion are deferred from Chat 0.10, not stubbed.
 
-The private Desktop repository still contains a fallback copy of the Chat source until the Chat 0.10.0 package boundary is proven. Experimental network work is not part of this baseline.
+Chat 0.10.1 also aligns the shared runtime with current Desktop/Core: open-swarm mesh membership, low-communication training assignments, and per-stage adapter shards for split serving. Desktop dashboard, coordinator, and panel code remain excluded.
 
 ## Layout
 
@@ -42,7 +42,6 @@ chat-client\setup-chat.cmd
 Useful options:
 
 ```bat
-chat-client\setup-chat.cmd --invite <code>
 chat-client\setup-chat.cmd --no-gpu
 chat-client\setup-chat.cmd --uninstall
 ```
