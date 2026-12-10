@@ -24,7 +24,7 @@ from collections import deque
 from pathlib import Path
 
 from . import __version__, updates
-from .gpu import make_monitor, SimulatedMonitor
+from .gpu import make_monitor, NoGpuMonitor, SimulatedMonitor
 from .gpu_capability import detect_cpu_capability
 from .idle import user_idle_seconds
 from . import meshlink
@@ -147,7 +147,7 @@ class Node:
         # Who owns this PC. Everyone's own PCs share one owner name; in a public swarm this
         # becomes the owner's account/key, so each miner sees only their own machines.
         self.owner = os.environ.get("SWARMNET_OWNER") or ident.get("owner") or "local"
-        self.monitor = make_monitor(gpu_index, simulate, sim_vram_gb * 1024)
+        self.monitor = make_monitor(gpu_index, simulate, sim_vram_gb * 1024, allow_missing=True)
         saved = read_json(self.dir / "settings.json")
         if "vram_cap_gb" not in saved:
             # First run: default to the card's size minus 1.5 GB for the desktop and games.
@@ -184,7 +184,9 @@ class Node:
         self.link = None
         self._refresh_link()
         self.transport = "mesh" if self.mesh_only else "lan"
-        self.presence_only = os.environ.get("SWARMNET_PRESENCE_ONLY") == "1"
+        self.presence_only = os.environ.get("SWARMNET_PRESENCE_ONLY") == "1" or isinstance(self.monitor, NoGpuMonitor)
+        if isinstance(self.monitor, NoGpuMonitor):
+            self.log("no supported GPU found: staying online as a chat-only presence node")
         self.last_heartbeat_ok = 0.0
         self.last_heartbeat_error = ""
         self.lan_fail = 0                        # heartbeats in a row the dashboard's address didn't answer

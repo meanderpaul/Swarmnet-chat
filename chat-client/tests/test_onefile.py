@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT / "swarmnet"))
 import chat_update  # noqa: E402
 import onefile_main  # noqa: E402
 from swarmnet_core.fsutil import atomic_write_text  # noqa: E402
+from swarmnet_core.gpu import NoGpuMonitor, make_monitor  # noqa: E402
 from swarmnet_core import updates  # noqa: E402
 
 
@@ -44,6 +45,15 @@ class OneFileTests(unittest.TestCase):
             atomic_write_text(path, '{"ok": true}')
             self.assertEqual(path.read_text(), '{"ok": true}')
         self.assertTrue((ROOT / "swarmnet" / "swarmnet_core" / "fsutil.py").exists())
+
+    def test_missing_gpu_is_presence_only_not_a_crash(self):
+        with mock.patch("swarmnet_core.gpu.NvmlMonitor", side_effect=RuntimeError("none")), \
+             mock.patch("swarmnet_core.gpu.shutil.which", return_value=None), \
+             mock.patch("swarmnet_core.gpu.AmdSmiMonitor", side_effect=RuntimeError("none")), \
+             mock.patch("swarmnet_core.gpu.WindowsAmdMonitor", side_effect=RuntimeError("none")):
+            monitor = make_monitor(allow_missing=True)
+        self.assertIsInstance(monitor, NoGpuMonitor)
+        self.assertIsNone(monitor.read())
 
     def test_spec_is_onefile_and_excludes_desktop(self):
         spec = (ROOT / "chat-client" / "SwarmNetChat.spec").read_text()

@@ -331,7 +331,14 @@ def detect_amd_name() -> str:
     return ""
 
 
-def make_monitor(index: int = 0, simulate: bool = False, sim_total_mb: float = 8192) -> GpuMonitor:
+class NoGpuMonitor(GpuMonitor):
+    """Presence-only fallback: heartbeat and chat still work with no supported GPU."""
+    def read(self) -> GpuReading | None:
+        return None
+
+
+def make_monitor(index: int = 0, simulate: bool = False, sim_total_mb: float = 8192,
+                 allow_missing: bool = False) -> GpuMonitor:
     if simulate:
         return SimulatedMonitor(total_mb=sim_total_mb)
     try:
@@ -347,6 +354,8 @@ def make_monitor(index: int = 0, simulate: bool = False, sim_total_mb: float = 8
                 return m
         except Exception:
             pass
+    if allow_missing:
+        return NoGpuMonitor()
     raise RuntimeError("No supported GPU found (NVIDIA NVML/nvidia-smi or AMD amd-smi/rocm-smi; "
                        "or run with --simulate).")
 
