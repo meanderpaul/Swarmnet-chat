@@ -201,11 +201,12 @@ jobs:
           if ($backgroundInstall.ExitCode -ne 0) { throw 'Background test install failed' }
           $env:SWARMNET_CHAT_APP_DIR = $backgroundApp
           $env:SWARMNET_CHAT_DATA = Join-Path $backgroundApp 'data'
+          $consoleBefore = @(Get-Process cmd,powershell,pwsh,conhost -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)
           $background = Start-Process -FilePath (Join-Path $backgroundApp 'SwarmNetChat.exe') -ArgumentList @('--background') -PassThru
           try {
             Start-Sleep -Seconds 30
             $chatProcesses = @(Get-Process SwarmNetChat -ErrorAction SilentlyContinue)
-            $consoleProcesses = @(Get-Process cmd,powershell,conhost -ErrorAction SilentlyContinue | Where-Object { $_.StartTime -gt $background.StartTime })
+            $consoleProcesses = @(Get-Process cmd,powershell,pwsh,conhost -ErrorAction SilentlyContinue | Where-Object { $consoleBefore -notcontains $_.Id })
             Write-Host "Background Chat processes: $($chatProcesses.Count) [$($chatProcesses.Id -join ',')]; new console processes: $($consoleProcesses.Count) [$($consoleProcesses.ProcessName -join ',')]"
             if ($chatProcesses.Count -gt 3) { throw "Background Chat spawned too many SwarmNetChat processes: $($chatProcesses.Count)" }
             if ($consoleProcesses.Count -gt 0) { throw "Background Chat spawned console windows: $($consoleProcesses.ProcessName -join ', ')" }
