@@ -27,12 +27,165 @@ FW_RULES = ("SwarmNet Chat (training link)", "SwarmNet Chat (mesh)")
 TORCH_CUDA = [(13, 0, "cu130"), (12, 8, "cu128"), (12, 6, "cu126"), (12, 4, "cu124"),
               (12, 1, "cu121"), (11, 8, "cu118")]
 
+# A one-file install must never execute Python source left beside the exe by an
+# older source/zip install. These are the known program files from those
+# layouts. Data, settings, conversations, identity, enrollment, checkpoints,
+# GPU libraries, and unknown user files are deliberately not in this list.
+STALE_PROGRAM_FILES = (
+    "chat_app.py", "chat_installer.py", "chat_page.html", "chat_state.py",
+    "chat_update.py", "chat_version.py", "chat_window.py", "onefile_main.py",
+    "setup-chat.cmd", "swarmnet.py", "SwarmNetChat.cs", "SwarmNetChat.spec",
+    "version_info.txt",
+)
+STALE_PROGRAM_DIRS = ("swarmnet_core", "__pycache__")
+BUNDLED_MODULES = (
+    "chat_app", "chat_installer", "chat_state", "chat_update", "chat_version",
+    "chat_window", "onefile_main", "swarmnet_core",
+)
+
+
+def _resolved(path: Path | str) -> Path:
+    try:
+        return Path(path).expanduser().resolve()
+    except (OSError, RuntimeError):
+        return Path(path).expanduser().absolute()
+
+
+def _same_or_child(path: Path, parent: Path) -> bool:
+    try:
+        path.relative_to(parent)
+        return True
+    except ValueError:
+        return False
+
+
+def isolate_bundled_imports(app: Path | None = None, *, force: bool = False) -> None:
+    """Make bundled Chat modules win over stale side files.
+
+    PyInstaller normally loads pure modules from the archive, but the install
+    folder, current directory, and extracted fallback folder have all been
+    added to sys.path by older launch paths. A stale chat_update.py in one of
+    those folders caused the 0.10.3 on_state_change startup crash. Remove
+    those unsafe roots, put the frozen resource root first, move the frozen
+    importer ahead of the filesystem finder, and evict already-loaded bundled
+    modules that came from outside the resource root.
+    """
+    if not FROZEN and not force:
+        return
+    resource = _resolved(RESOURCE)
+    unsafe = {_resolved(Path.cwd()), _resolved(Path(sys.executable).parent)}
+    if app is not None:
+        unsafe.add(_resolved(app))
+    gpu_roots = set()
+    if app is not None:
+        gpu_roots = {_resolved(app / "gpu-libs"),
+                     _resolved(app / "python" / "Lib" / "site-packages"),
+                     _resolved(app / ".venv" / "Lib" / "site-packages")}
+
+    kept: list[str] = []
+    for entry in sys.path:
+        if not entry:
+            continue
+        root = _resolved(entry)
+        if root == resource or root in gpu_roots:
+            continue
+        stale_root = root in unsafe or any(
+            (root / name).exists()
+            for name in ("chat_app.py", "chat_update.py", "onefile_main.py", "swarmnet_core")
+        )
+        # Site-packages is a library root, not a Chat source root. GPU roots
+        # are appended by set_runtime_env after this isolation pass.
+        if stale_root and "site-packages" not in root.parts:
+            continue
+        if entry not in kept:
+            kept.append(entry)
+    sys.path[:] = [str(resource)] + kept
+
+    frozen_importers = [
+        finder for finder in sys.meta_path
+        if "frozenimporter" in type(finder).__name__.lower()
+        or "pyinstaller" in type(finder).__module__.lower()
+    ]
+    if frozen_importers:
+        sys.meta_path[:] = frozen_importers + [
+            finder for finder in sys.meta_path if finder not in frozen_importers
+        ]
+
+    for name, module in list(sys.modules.items()):
+        if name not in BUNDLED_MODULES and not name.startswith("swarmnet_core."):
+            continue
+        module_file = getattr(module, "__file__", None)
+        if not module_file:
+            continue
+        if not _same_or_child(_resolved(module_file), resource):
+            del sys.modules[name]
+
+
+def quarantine_stale_program_files(app: Path) -> dict:
+    """Move known stale program files out of a one-file install.
+
+    Files are quarantined under data/quarantine with a manifest, never
+    deleted, so a bad overlay can be inspected or rolled back manually.
+    Unknown files and all user data stay where they are. A locked stale file
+    is reported in the manifest and left in place; import isolation still
+    prevents it from executing.
+    """
+    app.mkdir(parents=True, exist_ok=True)
+    (app / "data").mkdir(parents=True, exist_ok=True)
+    candidates = [app / name for name in STALE_PROGRAM_FILES]
+    candidates += [app / name for name in STALE_PROGRAM_DIRS]
+    present = [path for path in candidates if path.exists() or path.is_symlink()]
+    result = {"moved": [], "failed": [], "quarantine": None}
+    if not present:
+        return result
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    quarantine = app / "data" / "quarantine" / f"stale-program-files-{stamp}-{os.getpid()}"
+    suffix = 1
+    while quarantine.exists():
+        suffix += 1
+        quarantine = app / "data" / "quarantine" / f"stale-program-files-{stamp}-{os.getpid()}-{suffix}"
+    quarantine.mkdir(parents=True)
+    result["quarantine"] = str(quarantine)
+    for src in present:
+        rel = src.relative_to(app)
+        dst = quarantine / rel
+        try:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(src), str(dst))
+            result["moved"].append(rel.as_posix())
+        except OSError as exc:
+            result["failed"].append({"path": rel.as_posix(), "error": str(exc)})
+    manifest = {
+        "reason": "stale SwarmNet Chat program files quarantined by one-file clean overlay",
+        "moved": result["moved"],
+        "failed": result["failed"],
+        "rollback": "Move listed paths back to the install folder only with Chat closed.",
+    }
+    (quarantine / "manifest.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
+    return result
+
+
+def _rollback_quarantine(app: Path, result: dict) -> None:
+    quarantine = result.get("quarantine")
+    if not quarantine:
+        return
+    for rel in reversed(result.get("moved", [])):
+        src = Path(quarantine) / rel
+        dst = app / rel
+        try:
+            if src.exists() and not dst.exists():
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(src), str(dst))
+        except OSError:
+            pass
+
 
 def app_dir(value: str | None = None) -> Path:
     return Path(value or os.environ.get("SWARMNET_CHAT_APP_DIR") or DEFAULT_APP)
 
 
 def set_runtime_env(app: Path) -> None:
+    isolate_bundled_imports(app)
     os.environ["SWARMNET_CHAT_APP_DIR"] = str(app)
     os.environ.setdefault("SWARMNET_HOME", str(app / "data"))
     gpu_paths = [str(p) for p in (app / "gpu-libs", app / "python" / "Lib" / "site-packages",
@@ -42,12 +195,21 @@ def set_runtime_env(app: Path) -> None:
             sys.path.append(p)
     if gpu_paths:
         old = os.environ.get("PYTHONPATH", "")
-        os.environ["PYTHONPATH"] = os.pathsep.join(gpu_paths + ([old] if old else []))
+        entries = [entry for entry in old.split(os.pathsep) if entry]
+        for path in gpu_paths:
+            if path not in entries:
+                entries.append(path)
+        os.environ["PYTHONPATH"] = os.pathsep.join(entries)
 
 
 def require_isolation(launch: str) -> dict[str, str]:
     """Fail closed in CI; normal installs keep public auto-join behavior."""
-    for p in (RESOURCE, Path(__file__).resolve().parent, Path(__file__).resolve().parent.parent / "swarmnet"):
+    isolate_bundled_imports(app_dir())
+    candidates = (RESOURCE,) if FROZEN else (
+        RESOURCE, Path(__file__).resolve().parent,
+        Path(__file__).resolve().parent.parent / "swarmnet",
+    )
+    for p in candidates:
         if (p / "swarmnet_core").is_dir() and str(p) not in sys.path:
             sys.path.insert(0, str(p))
     from swarmnet_core.test_isolation import isolated_child_env
@@ -77,26 +239,36 @@ def _copy_runtime_file(src: Path, dst: Path) -> None:
             raise
 
 
-def extract_runtime(app: Path) -> None:
-    """Install only the few files that must live beside the executable."""
+def extract_runtime(app: Path) -> dict:
+    """Clean-overlay the few files that must live beside the executable.
+
+    Known stale Chat program files are quarantined first. If copying the new
+    runtime fails, quarantined files are rolled back where possible before
+    the error is reported. User data and unknown files are preserved.
+    """
+    isolate_bundled_imports(app)
     app.mkdir(parents=True, exist_ok=True)
     (app / "bin").mkdir(exist_ok=True)
     (app / "assets").mkdir(exist_ok=True)
     (app / "data").mkdir(exist_ok=True)
-    mesh_src = resource("bin/swarmnet-mesh.exe")
-    if mesh_src.exists():
-        _copy_runtime_file(mesh_src, app / "bin" / "swarmnet-mesh.exe")
-    for name in ("swarmnet.ico", "swarmnet.png"):
-        src = resource(f"assets/{name}")
-        if src.exists():
-            _copy_runtime_file(src, app / "assets" / name)
-    for name in ("requirements-node.txt", "requirements-node-amd.txt"):
-        src = resource(name)
-        if src.exists():
-            _copy_runtime_file(src, app / name)
-    (app / "build-flavor.txt").write_text("chat\n", encoding="utf-8")
-    for rel in ("swarmnet_core/dashboard.html", "swarmnet_core/coordinator.py", "swarmnet_core/panel.py"):
-        (app / rel).unlink(missing_ok=True)
+    cleanup = quarantine_stale_program_files(app)
+    try:
+        mesh_src = resource("bin/swarmnet-mesh.exe")
+        if mesh_src.exists():
+            _copy_runtime_file(mesh_src, app / "bin" / "swarmnet-mesh.exe")
+        for name in ("swarmnet.ico", "swarmnet.png"):
+            src = resource(f"assets/{name}")
+            if src.exists():
+                _copy_runtime_file(src, app / "assets" / name)
+        for name in ("requirements-node.txt", "requirements-node-amd.txt"):
+            src = resource(name)
+            if src.exists():
+                _copy_runtime_file(src, app / name)
+        (app / "build-flavor.txt").write_text("chat\n", encoding="utf-8")
+    except Exception:
+        _rollback_quarantine(app, cleanup)
+        raise
+    return cleanup
 
 
 def stop_running(app: Path) -> None:
@@ -318,10 +490,14 @@ def uninstall(app: Path, yes=False) -> int:
 
 def self_test(app: Path) -> int:
     set_runtime_env(app)
-    extract_runtime(app)
-    checks = {}
+    cleanup = extract_runtime(app)
+    checks = {"stale_program_files_quarantined": cleanup["moved"],
+              "stale_program_files_failed": cleanup["failed"]}
     from chat_version import CHAT_VERSION
     checks["version"] = CHAT_VERSION
+    import inspect
+    from chat_update import Updater
+    checks["updater_on_state_change"] = "on_state_change" in inspect.signature(Updater).parameters
     checks["flavor"] = (app / "build-flavor.txt").read_text().strip()
     mesh = app / "bin" / "swarmnet-mesh.exe"
     checks["mesh_exists"] = mesh.exists()
@@ -343,6 +519,7 @@ def self_test(app: Path) -> int:
                                if p.name in ("dashboard.html", "coordinator.py", "panel.py")]
     ok = (checks["flavor"] == "chat" and checks["mesh_exists"] and checks["tk"]
           and checks["imports"] and checks["page"] and not checks["desktop_files"]
+          and checks["updater_on_state_change"]
           and checks["ci_isolated"] is not False)
     print(json.dumps({"ok": ok, "checks": checks}, indent=1))
     return 0 if ok else 1
@@ -369,6 +546,33 @@ def apply_update(target: Path, open_window: bool = False) -> int:
     return 0
 
 
+def report_startup_failure(app: Path, exc: BaseException, *, background: bool = False) -> int:
+    """Log startup failures and show a recoverable message, not a raw traceback."""
+    log_path = app / "data" / "logs" / "app.log"
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(f"\n==== {time.ctime()} SwarmNet Chat startup failed ====\n")
+            f.write("".join(traceback.format_exception(type(exc), exc, exc.__traceback__)))
+    except OSError:
+        pass
+    if not background:
+        try:
+            import tkinter as tk
+            from tkinter import messagebox
+            root = tk.Tk(); root.withdraw()
+            messagebox.showerror(
+                "SwarmNet Chat could not start",
+                "SwarmNet Chat hit a startup problem and did not open. "
+                "Your conversations and settings were not deleted.\n\n"
+                "Run the newest SwarmNetChat.exe once to repair the install. "
+                f"If it happens again, send this log:\n{log_path}")
+            root.destroy()
+        except Exception:
+            pass
+    return 1
+
+
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     # Internal modes first: their arguments belong to the child program.
@@ -378,8 +582,8 @@ def main(argv=None) -> int:
         import chat_window
         return chat_window.main(smoke=argv[0] == "--window-smoke")
     if argv[:1] == ["--node"]:
-        require_isolation("SwarmNet Chat node smoke")
         set_runtime_env(app_dir())
+        require_isolation("SwarmNet Chat node smoke")
         from swarmnet_core.node import Node
         ap = argparse.ArgumentParser(); ap.add_argument("--coordinator", required=True)
         ap.add_argument("--mesh-link", action="store_true"); ap.add_argument("--name", default=socket.gethostname())
@@ -407,9 +611,11 @@ def main(argv=None) -> int:
               served_name=a.served_name, system_prompt_file=a.system_prompt_file))
         return 0
     if argv[:1] == ["--pip"]:
+        isolate_bundled_imports(app_dir())
         from pip._internal.cli.main import main as pip_main
         return int(pip_main(argv[1:]) or 0)
     if argv[:1] == ["--apply-update"]:
+        isolate_bundled_imports(Path(argv[1]).parent)
         return apply_update(Path(argv[1]), open_window="--open" in argv[2:])
 
     ap = argparse.ArgumentParser(prog="SwarmNetChat")
@@ -425,26 +631,32 @@ def main(argv=None) -> int:
     ap.add_argument("--install-dir")
     ap.add_argument("--self-test", action="store_true")
     a = ap.parse_args(argv)
-    if not a.quit and not a.self_test and not a.uninstall:
-        require_isolation("SwarmNet Chat background" if a.background else "SwarmNet Chat")
     app = app_dir(a.install_dir)
-    if a.self_test:
-        return self_test(app)
-    if a.uninstall:
-        return uninstall(app, a.yes)
-    if a.quit:
-        return quit_running()
-    installed_exe = app / "SwarmNetChat.exe"
-    running_installed = FROZEN and Path(sys.executable).resolve() == installed_exe.resolve()
-    if a.install or (FROZEN and not running_installed and not a.background and not a.quit):
-        return install(app, yes=a.yes, no_gpu=a.no_gpu, launch=not a.no_launch,
-                       make_shortcuts=not a.no_shortcuts, make_firewall=not a.no_firewall)
-    set_runtime_env(app)
-    extract_runtime(app)
-    import chat_app
-    sys.argv = [sys.argv[0]] + (["--background"] if a.background else []) + (["--quit"] if a.quit else [])
-    chat_app.main()
-    return 0
+    isolate_bundled_imports(app)
+    try:
+        if not a.quit and not a.self_test and not a.uninstall:
+            require_isolation("SwarmNet Chat background" if a.background else "SwarmNet Chat")
+        if a.self_test:
+            return self_test(app)
+        if a.uninstall:
+            return uninstall(app, a.yes)
+        if a.quit:
+            return quit_running()
+        installed_exe = app / "SwarmNetChat.exe"
+        running_installed = FROZEN and Path(sys.executable).resolve() == installed_exe.resolve()
+        if a.install or (FROZEN and not running_installed and not a.background and not a.quit):
+            return install(app, yes=a.yes, no_gpu=a.no_gpu, launch=not a.no_launch,
+                           make_shortcuts=not a.no_shortcuts, make_firewall=not a.no_firewall)
+        set_runtime_env(app)
+        extract_runtime(app)
+        import chat_app
+        sys.argv = [sys.argv[0]] + (["--background"] if a.background else []) + (["--quit"] if a.quit else [])
+        chat_app.main()
+        return 0
+    except Exception as exc:
+        if a.self_test:
+            raise
+        return report_startup_failure(app, exc, background=a.background)
 
 
 if __name__ == "__main__":

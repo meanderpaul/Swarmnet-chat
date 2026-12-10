@@ -43,12 +43,24 @@ CHAT_URL = f"http://127.0.0.1:{PORTAL_PORT}"
 NODE_OWNER = "swarmnet-chat"
 LOG_MAX = 5 << 20
 
-# Installed layout: everything is next to this file. Running from the repo: the shared
+# One-file layout: bundled modules in RESOURCE must win over stale source
+# files beside the exe, in the current directory, or in an extracted fallback
+# folder. Source layout: everything is next to this file, and the shared
 # SwarmNet code is in ../swarmnet.
-for p in (RESOURCE, APP, APP.parent / "swarmnet"):
-    if (p / "swarmnet_core").is_dir() and str(p) not in sys.path:
-        sys.path.insert(0, str(p))
-CODE_ROOT = next((p for p in (RESOURCE, APP, APP.parent / "swarmnet") if (p / "swarmnet_core").is_dir()), APP)
+if FROZEN:
+    unsafe_roots = {APP.resolve(), Path.cwd().resolve(), Path(sys.executable).resolve().parent}
+    sys.path[:] = [
+        entry for entry in sys.path
+        if entry and Path(entry).resolve() not in unsafe_roots
+    ]
+    if str(RESOURCE) not in sys.path:
+        sys.path.insert(0, str(RESOURCE))
+    CODE_ROOT = RESOURCE
+else:
+    for p in (RESOURCE, APP, APP.parent / "swarmnet"):
+        if (p / "swarmnet_core").is_dir() and str(p) not in sys.path:
+            sys.path.insert(0, str(p))
+    CODE_ROOT = next((p for p in (RESOURCE, APP, APP.parent / "swarmnet") if (p / "swarmnet_core").is_dir()), APP)
 from swarmnet_core.test_isolation import isolated_child_env, require_ci_isolation
 # GPU libraries live outside the one-file executable: fresh installs use gpu-libs,
 # migrated installs may already have them in the old bundled Python or venv.
@@ -679,15 +691,32 @@ def tell_running(msg: str) -> bool:
 
 
 # ---------------------------------------------------------------- app
+def make_updater(on_state_change):
+    """Construct Updater without crashing on a stale pre-callback module.
+
+    Import isolation and clean overlay are the primary fix. This signature
+    check is defense in depth for a partially updated source install: an old
+    Updater that does not accept on_state_change still starts, and the
+    callback is attached as an attribute for builds that read it later.
+    """
+    import inspect
+    from chat_update import Updater
+    from chat_version import CHAT_VERSION
+    if "on_state_change" in inspect.signature(Updater).parameters:
+        return Updater(APP, data_dir(), log, CHAT_VERSION, on_state_change=on_state_change)
+    log("warning: stale chat_update.py without on_state_change; starting with compatibility mode")
+    updater = Updater(APP, data_dir(), log, CHAT_VERSION)
+    updater.on_state_change = on_state_change
+    return updater
+
+
 class App:
     def __init__(self):
         self.mesh = MeshKeeper()
         self.gpu = GpuShare()
         self.icon = None
-        from chat_update import Updater
-        from chat_version import CHAT_VERSION
         from chat_state import ConversationStore
-        self.updater = Updater(APP, data_dir(), log, CHAT_VERSION, on_state_change=self._updater_state_changed)
+        self.updater = make_updater(self._updater_state_changed)
         self.conversations = ConversationStore(data_dir())
         self.shutting_down = False
 

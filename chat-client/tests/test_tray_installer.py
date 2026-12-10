@@ -1,6 +1,7 @@
 import sys
 import tempfile
 import threading
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -61,6 +62,23 @@ class TrayUpdateTests(unittest.TestCase):
         source = (HERE / "chat_app.py").read_text()
         self.assertIn("self.update_menu_label(self.updater.view())", source)
         self.assertNotIn('visible=lambda _: self.updater.view()["ready"]', source)
+
+
+class StaleUpdaterCompatibilityTests(unittest.TestCase):
+    def test_old_updater_without_on_state_change_still_starts(self):
+        class OldUpdater:
+            def __init__(self, app_dir, data_dir, log, current_version):
+                self.args = (app_dir, data_dir, current_version)
+                self.on_state_change = None
+
+        fake = types.ModuleType("chat_update")
+        fake.Updater = OldUpdater
+        callback = object()
+        with mock.patch.dict(sys.modules, {"chat_update": fake}), \
+             mock.patch.object(chat_app, "log"):
+            updater = chat_app.make_updater(callback)
+        self.assertIsInstance(updater, OldUpdater)
+        self.assertIs(updater.on_state_change, callback)
 
 
 class ManualCheckTests(unittest.TestCase):
