@@ -179,14 +179,21 @@ def stop_tree(proc: subprocess.Popen | None) -> None:
     if proc is None or proc.poll() is not None:
         return
     if WIN:
-        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True,
-                       creationflags=subprocess.CREATE_NO_WINDOW)
+        try:
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True,
+                           creationflags=subprocess.CREATE_NO_WINDOW, timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
     else:
         proc.terminate()
     try:
-        proc.wait(timeout=10)
+        proc.wait(timeout=5)
     except subprocess.TimeoutExpired:
         proc.kill()
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            pass
 
 
 def reachable(url: str, timeout: float = 3) -> bool:
@@ -641,7 +648,14 @@ def claim_instance(on_message) -> socket.socket | None:
                     c.settimeout(2)
                     msg = c.recv(64).decode(errors="ignore").strip()
                     if msg in ("open", "quit"):
-                        on_message(msg)
+                        try:
+                            c.sendall(b"ok")
+                        except OSError:
+                            pass
+                        # Quit can stop children and the tray. Never let that
+                        # work block the single-instance socket or its caller.
+                        threading.Thread(target=on_message, args=(msg,), daemon=True,
+                                         name="instance-message").start()
             except OSError:
                 return
 
@@ -653,6 +667,12 @@ def tell_running(msg: str) -> bool:
     try:
         with socket.create_connection(("127.0.0.1", LOCK_PORT), timeout=2) as c:
             c.sendall(msg.encode())
+            c.shutdown(socket.SHUT_WR)
+            c.settimeout(0.5)
+            try:
+                c.recv(16)
+            except OSError:
+                pass  # Older running builds do not acknowledge.
         return True
     except OSError:
         return False
@@ -790,12 +810,28 @@ class App:
         self.shutting_down = True
         log("quitting")
         global _window_proc
-        stop_tree(_window_proc)
+        window = _window_proc
         _window_proc = None
-        self.gpu.stop()
-        self.mesh.stop()
+
+        # Cleanup steps run in parallel under one deadline. In particular,
+        # stopping a tray icon from the single-instance thread can deadlock
+        # on Windows, and a stuck child must not turn Quit into a
+        # permanently running app.
+        steps = [("quit-window", lambda: stop_tree(window)),
+                 ("quit-gpu", self.gpu.stop),
+                 ("quit-mesh", self.mesh.stop)]
         if self.icon is not None:
-            self.icon.stop()
+            steps.append(("quit-tray", self.icon.stop))
+        threads = []
+        for name, fn in steps:
+            thread = threading.Thread(target=fn, daemon=True, name=name)
+            thread.start()
+            threads.append((name, thread))
+        deadline = time.time() + 8
+        for name, thread in threads:
+            thread.join(timeout=max(0, deadline - time.time()))
+            if thread.is_alive():
+                log(f"{name} did not finish during quit; exiting anyway")
         os._exit(0)
 
     def on_message(self, msg: str) -> None:

@@ -39,6 +39,33 @@ class OneFileTests(unittest.TestCase):
             self.assertTrue((app / "assets" / "swarmnet.ico").exists())
             self.assertFalse((app / "swarmnet_core" / "coordinator.py").exists())
 
+    def test_quit_command_does_not_extract_runtime(self):
+        with mock.patch.object(onefile_main, "quit_running", return_value=0) as quit_running, \
+             mock.patch.object(onefile_main, "extract_runtime") as extract:
+            self.assertEqual(onefile_main.main(["--quit"]), 0)
+        quit_running.assert_called_once_with()
+        extract.assert_not_called()
+
+    def test_extract_runtime_keeps_locked_running_mesh(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            resource = root / "resource"
+            app = root / "app"
+            (resource / "bin").mkdir(parents=True)
+            (resource / "assets").mkdir()
+            (resource / "bin" / "swarmnet-mesh.exe").write_bytes(b"new mesh")
+            (app / "bin").mkdir(parents=True)
+            (app / "bin" / "swarmnet-mesh.exe").write_bytes(b"old mesh")
+            real_copy = onefile_main.shutil.copy2
+            def locked(src, dst):
+                if str(dst).endswith("swarmnet-mesh.exe"):
+                    raise PermissionError("running")
+                return real_copy(src, dst)
+            with mock.patch.object(onefile_main, "RESOURCE", resource), \
+                 mock.patch.object(onefile_main.shutil, "copy2", side_effect=locked):
+                onefile_main.extract_runtime(app)
+            self.assertEqual((app / "bin" / "swarmnet-mesh.exe").read_bytes(), b"old mesh")
+
     def test_node_fsutil_dependency_is_packaged(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "identity.json"

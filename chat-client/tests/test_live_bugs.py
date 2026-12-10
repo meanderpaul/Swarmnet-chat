@@ -108,6 +108,24 @@ class QuitCleanupTests(unittest.TestCase):
         app.icon.stop.assert_called_once_with()
         self.assertIsNone(chat_app._window_proc)
 
+    def test_quit_exits_even_if_tray_stop_deadlocks(self):
+        import threading
+        import time
+        app = chat_app.App.__new__(chat_app.App)
+        app.gpu = mock.Mock()
+        app.mesh = mock.Mock()
+        app.icon = mock.Mock()
+        app.icon.stop.side_effect = lambda: threading.Event().wait(30)
+        app.shutting_down = False
+        chat_app._window_proc = None
+        started = time.time()
+        with mock.patch.object(chat_app.os, "_exit", side_effect=SystemExit):
+            with self.assertRaises(SystemExit):
+                app.quit()
+        self.assertLess(time.time() - started, 10)
+        app.gpu.stop.assert_called_once_with()
+        app.mesh.stop.assert_called_once_with()
+
 
 if __name__ == "__main__":
     unittest.main()

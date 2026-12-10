@@ -430,7 +430,7 @@ jobs:
 
           There is one open SwarmNet swarm and no invite code. A fresh PC joins automatically. An old swarm.json only contributes relay/bootstrap addresses; its old private key is ignored, so nobody is trapped in a side swarm. Anyone running SwarmNet can join the one swarm.
 
-          Fixes in 0.10.3: the fallback zip now contains SwarmNetChat.exe, and Install/Uninstall SwarmNet Chat use that executable instead of pointing at a missing bundled Python folder. The tray menu always shows the update state, with Check for updates, Checking for updates, Downloading update, Restart to update, or Retry update check, and refreshes when the updater state changes.
+          Fixes in 0.10.3: the fallback zip now contains SwarmNetChat.exe, and Install/Uninstall SwarmNet Chat use that executable instead of pointing at a missing bundled Python folder. The tray menu always shows the update state, with Check for updates, Checking for updates, Downloading update, Restart to update, or Retry update check, and refreshes when the updater state changes. Background Chat and its mesh, node, and hardware probes no longer spawn visible CMD or conhost windows. Coordinator polling backs off instead of constantly retrying, incompatible coordinator signatures are reported plainly with an update direction, and rollout or training lines stay unavailable while disconnected. Quit cleanup is bounded so a stuck tray or child process cannot leave Chat running.
 
           Included updates, each fully implemented:
 

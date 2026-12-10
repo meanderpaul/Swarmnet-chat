@@ -58,6 +58,25 @@ def resource(name: str) -> Path:
     return RESOURCE / name
 
 
+def _copy_runtime_file(src: Path, dst: Path) -> None:
+    """Copy a side file unless the running app already has the same bytes.
+
+    A second launch, including --quit, must not try to overwrite the mesh
+    executable while the background app is running it. Windows locks that
+    file; the old unconditional copy could make the control command fail
+    before it ever sent quit. If bytes differ but the destination is locked,
+    leave the running copy alone: install/update stops Chat first, then the
+    next launch can replace it.
+    """
+    try:
+        if dst.exists() and dst.stat().st_size == src.stat().st_size and dst.read_bytes() == src.read_bytes():
+            return
+        shutil.copy2(src, dst)
+    except PermissionError:
+        if not dst.exists():
+            raise
+
+
 def extract_runtime(app: Path) -> None:
     """Install only the few files that must live beside the executable."""
     app.mkdir(parents=True, exist_ok=True)
@@ -66,30 +85,54 @@ def extract_runtime(app: Path) -> None:
     (app / "data").mkdir(exist_ok=True)
     mesh_src = resource("bin/swarmnet-mesh.exe")
     if mesh_src.exists():
-        shutil.copy2(mesh_src, app / "bin" / "swarmnet-mesh.exe")
+        _copy_runtime_file(mesh_src, app / "bin" / "swarmnet-mesh.exe")
     for name in ("swarmnet.ico", "swarmnet.png"):
         src = resource(f"assets/{name}")
         if src.exists():
-            shutil.copy2(src, app / "assets" / name)
+            _copy_runtime_file(src, app / "assets" / name)
     for name in ("requirements-node.txt", "requirements-node-amd.txt"):
         src = resource(name)
         if src.exists():
-            shutil.copy2(src, app / name)
+            _copy_runtime_file(src, app / name)
     (app / "build-flavor.txt").write_text("chat\n", encoding="utf-8")
     for rel in ("swarmnet_core/dashboard.html", "swarmnet_core/coordinator.py", "swarmnet_core/panel.py"):
         (app / rel).unlink(missing_ok=True)
 
 
 def stop_running(app: Path) -> None:
+    quit_running(timeout=5)
+    pid = app / "data" / "app.pid"
+    if pid.exists() and sys.platform == "win32":
+        subprocess.run(["taskkill", "/PID", pid.read_text().strip(), "/T", "/F"], capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0, timeout=10)
+
+
+def quit_running(timeout: float = 15) -> int:
+    """Send quit without extracting runtime files or importing the app.
+
+    Returns 0 when no Chat is running or the single-instance port closes.
+    The wait proves background cleanup finished instead of merely proving
+    that a socket accepted the word quit.
+    """
     try:
         with socket.create_connection(("127.0.0.1", 8489), timeout=2) as c:
             c.sendall(b"quit")
-        time.sleep(3)
+            c.shutdown(socket.SHUT_WR)
+            c.settimeout(0.5)
+            try:
+                c.recv(16)
+            except OSError:
+                pass
     except OSError:
-        pass
-    pid = app / "data" / "app.pid"
-    if pid.exists() and sys.platform == "win32":
-        subprocess.run(["taskkill", "/PID", pid.read_text().strip(), "/T", "/F"], capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
+        return 0
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            with socket.create_connection(("127.0.0.1", 8489), timeout=0.5):
+                pass
+        except OSError:
+            return 0
+        time.sleep(0.25)
+    return 1
 
 
 def shortcuts(app: Path) -> None:
@@ -389,6 +432,8 @@ def main(argv=None) -> int:
         return self_test(app)
     if a.uninstall:
         return uninstall(app, a.yes)
+    if a.quit:
+        return quit_running()
     installed_exe = app / "SwarmNetChat.exe"
     running_installed = FROZEN and Path(sys.executable).resolve() == installed_exe.resolve()
     if a.install or (FROZEN and not running_installed and not a.background and not a.quit):
