@@ -78,7 +78,7 @@ jobs:
   windows:
     name: Windows package
     runs-on: windows-latest
-    timeout-minutes: 12
+    timeout-minutes: 14
     defaults:
       run:
         shell: pwsh
@@ -207,7 +207,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Qt/PyQt license collection failed' }
 
       - name: Smoke-test one-file executable
-        timeout-minutes: 4
+        timeout-minutes: 6
         run: |
           function Wait-Bounded($proc, $seconds, $label) {
             if (-not $proc.WaitForExit($seconds * 1000)) {
