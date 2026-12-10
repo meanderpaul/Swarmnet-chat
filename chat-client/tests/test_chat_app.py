@@ -35,7 +35,7 @@ class TempData(unittest.TestCase):
 
 
 class ChatPageTests(TempData):
-    def test_page_is_served_and_has_no_gpu_details(self):
+    def test_page_is_served_and_has_no_other_pc_gpu_details(self):
         chat_app.PORTAL_PORT = free_port()
         chat_app.start_portal()
         url = f"http://127.0.0.1:{chat_app.PORTAL_PORT}/"
@@ -48,7 +48,8 @@ class ChatPageTests(TempData):
                 time.sleep(0.05)
         self.assertIn("SwarmNet Chat", page)
         self.assertIn("New chat", page)
-        for word in ("VRAM", "GPU", "utilization", "coordinator", "peer", "Settings"):
+        self.assertIn("This PC", page)
+        for word in ("VRAM", "utilization", "coordinator", "peer"):
             self.assertNotIn(word, page, word)
         with urllib.request.urlopen(url.rstrip("/") + "/api/status", timeout=5) as r:
             status = json.load(r)
