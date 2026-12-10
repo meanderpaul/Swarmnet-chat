@@ -3,7 +3,7 @@ name: SwarmNet Chat CI
 on:
   push:
     branches: [main, 'chat-*']
-    tags: ['v*']
+    tags: ['v0.1[0-9].*', 'v[1-9].*']
   pull_request:
   workflow_dispatch:
     inputs:
@@ -394,6 +394,22 @@ jobs:
         with:
           name: swarmnet-chat-0.10.3
           path: release-assets
+      - name: Release-track guard (Chat 0.10.x only, this repo only)
+        env:
+          GH_REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+          v = os.environ['CHAT_VERSION']; tag = os.environ['RELEASE_TAG']; repo = os.environ['GH_REPO']
+          parts = tuple(int(x) for x in v.split('.'))
+          assert repo == 'meanderpaul/Swarmnet-chat', f'refusing release to {repo}'
+          assert parts >= (0, 10, 0), f'refusing non-Chat-track version {v}: Desktop/Core 0.9.x must never publish here'
+          assert tag == f'v{v}', f'tag {tag} does not match Chat version {v}'
+          ref = os.environ.get('GITHUB_REF', '')
+          if ref.startswith('refs/tags/'):
+              assert ref == f'refs/tags/{tag}', f'pushed tag {ref} != {tag}'
+          print(f'release-track guard ok: {repo} {tag}')
+          PY
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -428,6 +444,7 @@ jobs:
           update_zip=$(find release-assets -name SwarmNetChat-update-0.10.3.zip -print -quit)
           update_json=$(find release-assets -name update.json -print -quit)
           test -n "$exe" && test -n "$windows_zip" && test -n "$update_zip" && test -n "$update_json"
+          python3 -c "import json,os,sys; m=json.load(open(sys.argv[1])); assert m.get('version')==os.environ['CHAT_VERSION'], m; assert m.get('flavor','chat')=='chat', m" "$update_json"
           if gh release view "$RELEASE_TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
             gh release edit "$RELEASE_TAG" --repo "$GH_REPO" \
               --title 'SwarmNet Chat 0.10.3' \
