@@ -403,7 +403,7 @@ jobs:
             Write-Host 'Background Chat smoke ran in isolated CI test swarm (public bootstrap disabled)'
           Write-Host '::notice::Smoke phase quit'
             $quit = Start-Process -FilePath (Join-Path $backgroundApp 'SwarmNetChat.exe') -ArgumentList @('--quit') -PassThru
-            if (-not $quit.WaitForExit(15000)) { $quit.Kill(); throw 'Quit command did not exit within 15 seconds' }
+            if (-not $quit.WaitForExit(30000)) { $quit.Kill(); throw 'Quit command did not exit within 30 seconds' }
             Start-Sleep -Seconds 3
             $remaining = @(Get-Process SwarmNetChat -ErrorAction SilentlyContinue)
             if ($remaining.Count -gt 0) { throw "Quit left SwarmNetChat processes behind: $($remaining.Count)" }

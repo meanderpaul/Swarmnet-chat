@@ -278,7 +278,7 @@ def stop_running(app: Path) -> None:
         subprocess.run(["taskkill", "/PID", pid.read_text().strip(), "/T", "/F"], capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0, timeout=10)
 
 
-def quit_running(timeout: float = 15) -> int:
+def quit_running(timeout: float = 30) -> int:
     """Send quit without extracting runtime files or importing the app.
 
     Returns 0 when no Chat is running or the single-instance port closes.
