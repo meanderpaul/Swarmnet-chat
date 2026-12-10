@@ -87,7 +87,7 @@ class Runnervmadfh8CiIsolationTests(unittest.TestCase):
         self.assertIn("inputs.publish", workflow)
         self.assertNotIn("    needs: test\n", workflow)
         self.assertIn("needs: [test, windows]", workflow)
-        self.assertIn("timeout-minutes: 4", workflow)
+        self.assertIn("timeout-minutes: 6", workflow)
         self.assertIn("Wait-Bounded $install 45 'install'", workflow)
         self.assertIn("Smoke diagnostics on failure", workflow)
 
