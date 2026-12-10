@@ -105,7 +105,7 @@ jobs:
             'chat_app.py','chat_update.py','chat_page.html','chat_window.py','chat_state.py',
             'chat_version.py','chat_installer.py','onefile_main.py','SwarmNetChat.spec','version_info.txt','SwarmNetChat.cs','swarmnet.py',
             'requirements-node.txt','requirements-node-amd.txt','build-flavor.txt',
-            'swarmnet_core\portal.py','swarmnet_core\roles.py','swarmnet_core\adapter.py',
+            'swarmnet_core\portal.py','swarmnet_core\roles.py','swarmnet_core\adapter.py','swarmnet_core\fsutil.py','swarmnet_core\node.py',
             'swarmnet_core\trainer\diloco.py','swarmnet_core\trainer\merge.py',
             'swarmnet_core\trainer\wire.py','swarmnet_core\trainer\stage_trainer.py','assets\swarmnet.ico'
           )
@@ -208,7 +208,7 @@ jobs:
               assert z.read('build-flavor.txt') == b'chat\n'
           required = {
               'build-flavor.txt', 'chat_window.py', 'chat_state.py', 'chat_version.py',
-              'swarmnet_core/roles.py', 'swarmnet_core/meshlink.py', 'swarmnet_core/node.py',
+              'swarmnet_core/roles.py', 'swarmnet_core/meshlink.py', 'swarmnet_core/node.py', 'swarmnet_core/fsutil.py',
               'swarmnet_core/adapter.py', 'swarmnet_core/trainer/diloco.py',
               'swarmnet_core/trainer/merge.py', 'swarmnet_core/trainer/wire.py',
               'swarmnet_core/trainer/stage_trainer.py',

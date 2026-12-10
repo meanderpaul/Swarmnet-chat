@@ -11,6 +11,7 @@ sys.path.insert(0, str(ROOT / "chat-client"))
 sys.path.insert(0, str(ROOT / "swarmnet"))
 import chat_update  # noqa: E402
 import onefile_main  # noqa: E402
+from swarmnet_core.fsutil import atomic_write_text  # noqa: E402
 from swarmnet_core import updates  # noqa: E402
 
 
@@ -36,6 +37,13 @@ class OneFileTests(unittest.TestCase):
             self.assertEqual((app / "build-flavor.txt").read_text().strip(), "chat")
             self.assertTrue((app / "assets" / "swarmnet.ico").exists())
             self.assertFalse((app / "swarmnet_core" / "coordinator.py").exists())
+
+    def test_node_fsutil_dependency_is_packaged(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "identity.json"
+            atomic_write_text(path, '{"ok": true}')
+            self.assertEqual(path.read_text(), '{"ok": true}')
+        self.assertTrue((ROOT / "swarmnet" / "swarmnet_core" / "fsutil.py").exists())
 
     def test_spec_is_onefile_and_excludes_desktop(self):
         spec = (ROOT / "chat-client" / "SwarmNetChat.spec").read_text()
