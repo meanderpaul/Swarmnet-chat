@@ -104,12 +104,12 @@ def copy_files() -> None:
                     shutil.copytree(item, dst)
                 else:
                     shutil.copy2(item, dst)
-        for rel in ("swarmnet_core/dashboard.html", "swarmnet_core/coordinator.py"):
+        for rel in ("swarmnet_core/dashboard.html", "swarmnet_core/coordinator.py", "swarmnet_core/panel.py"):
             (APP / rel).unlink(missing_ok=True)
         (APP / "build-flavor.txt").write_text("chat\n", encoding="utf-8")
         ok("copied")
         return
-    skip = shutil.ignore_patterns("__pycache__", "*.pyc", "dashboard.html", "coordinator.py")
+    skip = shutil.ignore_patterns("__pycache__", "*.pyc", "dashboard.html", "coordinator.py", "panel.py")
     dst = APP / "swarmnet_core"
     if dst.exists():
         shutil.rmtree(dst)            # replace the code wholesale so removed files don't linger

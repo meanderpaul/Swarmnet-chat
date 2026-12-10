@@ -135,6 +135,7 @@ class NodeBudget:
     training: str = "supported"
     quantization: list[str] = field(default_factory=lambda: ["nf4"])
     capability_reason: str = ""
+    can_lead: bool = True          # stage 0 reads the dataset, so it must be a PC that has it (not one joining over the internet)
 
     @property
     def can_train(self) -> bool:
@@ -231,7 +232,15 @@ def make_plan(config: dict, nodes: list[NodeBudget], model_name: str = "",
 
     best = None
     # Few nodes in a test cluster, so trying every order is cheap (<= 6 nodes -> 720 orders).
-    for order in itertools.permutations(nodes) if len(nodes) <= 6 else [sorted(nodes, key=lambda x: -x.budget_gb)]:
+    if not any(nb.can_lead for nb in nodes):
+        plan.message = ("Only PCs that joined over the internet are online. The first training stage reads the dataset, "
+                        "so at least one PC on your own network (with the data folder) must take part.")
+        return plan
+    orders = (itertools.permutations(nodes) if len(nodes) <= 6
+              else [sorted(nodes, key=lambda x: (not x.can_lead, -x.budget_gb))])
+    for order in orders:
+        if not order[0].can_lead:
+            continue
         res = _split_for_order(mm, list(order))
         if res and (best is None or res[1] < best[1]):
             best = res

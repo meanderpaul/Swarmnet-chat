@@ -47,6 +47,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -238,11 +239,13 @@ type node struct {
 	// SwarmNet relays found on the DHT or listed in swarm.json, for relay fallback.
 	relays map[peer.ID]peer.AddrInfo
 	// Dashboard PC only: where heartbeats from mesh-joined PCs are handed (loopback http URL).
-	coordUpstream string
-	token         string              // local API token, also proves our identity to the dashboard
-	nodeRate      map[peer.ID]*bucket // per-peer rate limit for /swarmnet/node/1.0.0
-	statusMu      sync.Mutex
-	statusSeq     uint64
+	coordUpstream  string
+	token          string              // local API token, also proves our identity to the dashboard
+	nodeRate       map[peer.ID]*bucket // per-peer rate limit for /swarmnet/node/1.0.0
+	coordRate      map[peer.ID]*bucket // per-peer rate limit for /swarmnet/coord/1.0.0
+	pipe           *pipeState          // training tunnels (pipeproto.go)
+	statusMu       sync.Mutex
+	statusSeq      uint64
 	statusEnvelope []byte // latest signed aggregate status report from this coordinator
 }
 
@@ -818,6 +821,7 @@ type statusView struct {
 	DHTPeers         int        `json:"dht_peers"`
 	Uptime           string     `json:"uptime"`
 	Inbox            []inboxMsg `json:"inbox"`
+	Pin              string     `json:"pin"` // this PC's own pin (see peerPin): how the dashboard names it
 }
 
 func (n *node) status() statusView {
@@ -825,7 +829,7 @@ func (n *node) status() statusView {
 	_, _, coordFound := n.coordinatorPeer()
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	v := statusView{Version: version, Reachability: n.reachability,
+	v := statusView{Pin: peerPin(n.h.ID()), Version: version, Reachability: n.reachability,
 		MemberCount: len(n.members), ModelAvailable: modelAvailable, CoordinatorFound: coordFound,
 		Connections: len(n.h.Network().Conns()),
 		Uptime:      time.Since(n.started).Round(time.Second).String(),
@@ -948,6 +952,82 @@ func (n *node) serveAPI(addr, token string) {
 			return
 		}
 		_, _ = w.Write(env)
+	}))
+	// Every coordinator this PC knows (the dashboard process peers with each one over the mesh).
+	mux.HandleFunc("/coordinators", auth(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"coordinators": n.coordinatorPeers(), "self": n.coordUpstream != ""})
+	}))
+	// Swap summaries with one coordinator: POST /peer/exchange?id=<peer id>, body = our summary.
+	mux.HandleFunc("/peer/exchange", auth(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST only", http.StatusMethodNotAllowed)
+			return
+		}
+		id, err := peer.Decode(r.URL.Query().Get("id"))
+		if err != nil {
+			http.Error(w, "bad peer id", http.StatusBadRequest)
+			return
+		}
+		body, err := io.ReadAll(io.LimitReader(r.Body, maxCoordReq+1))
+		if err != nil || len(body) > maxCoordReq {
+			http.Error(w, "summary too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		out, err := n.coordExchange(r.Context(), id, body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(out)
+	}))
+	// Training over the mesh (pipeproto.go). The local training process asks for a loopback port that
+	// reaches a peer's stage, and says which local ports which peers may reach.
+	mux.HandleFunc("/pipe/open", auth(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST only", http.StatusMethodNotAllowed)
+			return
+		}
+		port, perr := strconv.Atoi(r.URL.Query().Get("port"))
+		if perr != nil {
+			http.Error(w, "bad port", http.StatusBadRequest)
+			return
+		}
+		lp, err := n.pipeOpen(r.URL.Query().Get("pin"), port)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"port": lp})
+	}))
+	mux.HandleFunc("/pipe/allow", auth(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST only", http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			Ports []int    `json:"ports"`
+			Pins  []string `json:"pins"`
+		}
+		if json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&req) != nil {
+			http.Error(w, "bad body", http.StatusBadRequest)
+			return
+		}
+		if err := n.pipeSetAllow(req.Ports, req.Pins); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	mux.HandleFunc("/pipe/close", auth(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST only", http.StatusMethodNotAllowed)
+			return
+		}
+		n.pipeCloseAll()
+		w.WriteHeader(http.StatusNoContent)
 	}))
 	mux.HandleFunc("/coordinator", auth(func(w http.ResponseWriter, r *http.Request) {
 		_, via, found := n.coordinatorPeer()
@@ -1095,8 +1175,10 @@ func run(args []string) {
 	h.SetStreamHandler(msgProto, n.handleMsg)
 	h.SetStreamHandler(modelProto, n.handleModel)
 	h.SetStreamHandler(statusProto, n.handleStatus)
+	h.SetStreamHandler(pipeProto, n.handlePipe) // any member PC may host a training stage; ports are allowlisted
 	if n.coordUpstream != "" {
 		h.SetStreamHandler(nodeProto, n.handleNode) // only the dashboard PC answers this protocol
+		h.SetStreamHandler(coordProto, n.handleCoord)
 	}
 	go n.serveAPI(*api, n.token)
 
@@ -1150,10 +1232,10 @@ func run(args []string) {
 	if n.coordUpstream != "" {
 		// Announce under the swarm's secret rendezvous name, like relays do, so new PCs find us without an address.
 		dutil.Advertise(ctx, drouting.NewRoutingDiscovery(kdht), coordNS(ns))
-		n.logf("this PC is the swarm's coordinator: accepting PCs that join over the internet")
-	} else {
-		go n.coordinatorLoop(ctx, drouting.NewRoutingDiscovery(kdht), ns)
+		n.logf("this PC is a coordinator: accepting PCs that join over the internet, and peering with other coordinators")
 	}
+	// Every PC looks for coordinators; a coordinator keeps looking so it can see the others.
+	go n.coordinatorLoop(ctx, drouting.NewRoutingDiscovery(kdht), ns)
 	go n.pingLoop(ctx)
 	go n.relayLoop(ctx, drouting.NewRoutingDiscovery(kdht))
 

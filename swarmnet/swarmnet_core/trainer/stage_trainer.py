@@ -121,7 +121,16 @@ def run(asg: dict, st: Status, throttle_file: str, work: Path) -> None:
         st.set(phase="connecting", detail=f"connecting to {world - 1} other stage(s)")
         print(f"[swarmnet] rank {rank}/{world}: SwarmNet link, stages at {addrs}, ports from {asg['master_port']}",
               flush=True)
-    pipe = Pipe(rank, world, addrs, int(asg["master_port"]), asg["key"],
+    pins = [p for p in (asg.get("stage_pins") or []) if isinstance(p, str)]
+    tunnel = None
+    if world > 1 and len(pins) == world:                  # some stages are reached through the mesh program
+        from ..meshlink import MESH_API, MeshLink
+        tunnel = MeshLink(Path(os.environ.get("SWARMNET_HOME") or Path.home() / ".swarmnet"),
+                          os.environ.get("SWARMNET_MESH_API") or MESH_API)
+        addrs = [a if isinstance(a, str) else "" for a in (asg.get("stage_addrs") or [""] * world)]
+    else:
+        pins = None
+    pipe = Pipe(rank, world, addrs, int(asg["master_port"]), asg["key"], pins=pins, tunnel=tunnel,
                 status=lambda msg: st.set(phase="connecting", detail=msg))
 
     def all_reduce(values, op):

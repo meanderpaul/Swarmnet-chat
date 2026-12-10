@@ -24,13 +24,15 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from .roles import clean_role
 from .throttle import NodeSettings
 
 MESH_API = "http://127.0.0.1:8472"
 MAX_HEARTBEAT = 128 * 1024          # same cap as the mesh program enforces
 MAX_RESPONSE = 64 * 1024
+MAX_PEER = 32 * 1024                # a coordinator summary, same cap as the mesh program enforces
 NODE_ID = re.compile(r"^[0-9a-f]{6,32}$")
-RESPONSE_KEYS = ("settings", "clear_exit")          # all that a mesh-joined PC is ever told
+RESPONSE_KEYS = ("settings", "clear_exit", "swarm")   # all that a mesh-joined PC is ever told (swarm = read-only view)
 
 
 def mesh_dir(home: Path) -> Path:
@@ -51,12 +53,24 @@ def read_internet(home: Path) -> dict:
     except (OSError, ValueError):
         raw = {}
     raw = raw if isinstance(raw, dict) else {}
-    return {"host": raw.get("host") is True, "link": raw.get("link") is True}
+    host = raw.get("host")
+    if not isinstance(host, bool):
+        # Never chosen: a PC that has joined a swarm (it holds the swarm's invite) is findable by that swarm's
+        # chat windows and other coordinators; one that never joined stays closed. An explicit choice always wins.
+        host = (Path(home) / "mesh" / "swarm.json").is_file()
+    return {"host": host, "link": raw.get("link") is True}
 
 
 def write_internet(home: Path, host: bool | None = None, link: bool | None = None) -> dict:
     """Change one or both choices (None keeps it) and return the result."""
-    cur = read_internet(home)
+    try:
+        raw = json.loads(internet_path(home).read_text())
+    except (OSError, ValueError):
+        raw = {}
+    raw = raw if isinstance(raw, dict) else {}
+    cur = {"link": raw.get("link") is True}
+    if isinstance(raw.get("host"), bool):           # a choice never made stays unmade (see read_internet)
+        cur["host"] = raw["host"]
     if host is not None:
         cur["host"] = bool(host)
     if link is not None:
@@ -66,7 +80,7 @@ def write_internet(home: Path, host: bool | None = None, link: bool | None = Non
     tmp = p.with_suffix(".tmp")
     tmp.write_text(json.dumps(cur))
     tmp.replace(p)
-    return cur
+    return read_internet(home)
 
 
 def read_token(home: Path) -> str:
@@ -105,6 +119,73 @@ class MeshLink:
         self.path = str(info.get("path") or "")
         return bool(info.get("found"))
 
+    def coordinators(self) -> list[dict]:
+        """Every coordinator this PC's mesh program knows: [{"id", "path"}]. Only a coordinator's own
+        mesh program answers usefully; the ids stay inside the dashboard process and are never shown."""
+        try:
+            with self._request("GET", "/coordinators", timeout=5) as r:
+                data = json.loads(r.read(MAX_RESPONSE) or b"{}")
+        except Exception:
+            return []
+        out = []
+        for c in data.get("coordinators") or []:
+            if isinstance(c, dict) and isinstance(c.get("id"), str) and 0 < len(c["id"]) <= 128:
+                out.append({"id": c["id"], "path": str(c.get("path") or "")[:16]})
+        return out[:64]
+
+    def exchange(self, peer_id: str, summary: dict) -> dict | None:
+        """Swap coordinator summaries with one peer through the mesh; its summary, or None if it can't be reached."""
+        from urllib.parse import quote
+        body = json.dumps(summary, separators=(",", ":")).encode()
+        if len(body) > MAX_PEER:
+            return None
+        try:
+            with self._request("POST", "/peer/exchange?id=" + quote(peer_id, safe=""), body, timeout=15) as r:
+                data = json.loads(r.read(MAX_RESPONSE + 1))
+            return data if isinstance(data, dict) else None
+        except Exception as e:
+            self.last_error = str(e)
+            return None
+
+    # -- training over the mesh (the Go side is mesh/pipeproto.go)
+    def own_pin(self) -> str:
+        """This PC's own pin (a short fingerprint of its mesh identity), or "" while the mesh program isn't up."""
+        try:
+            with self._request("GET", "/status", timeout=3) as r:
+                pin = str(json.loads(r.read(MAX_RESPONSE) or b"{}").get("pin") or "")
+        except Exception:
+            return ""
+        return pin if PIN.match(pin) else ""
+
+    def pipe_allow(self, ports: list[int], pins: list[str]) -> bool:
+        """Say which mesh peers (by pin) may reach which of this PC's training ports (for this run, then it expires)."""
+        body = json.dumps({"ports": [int(p) for p in ports], "pins": [str(p) for p in pins if PIN.match(str(p))]}).encode()
+        try:
+            with self._request("POST", "/pipe/allow", body, timeout=5):
+                return True
+        except Exception as e:
+            self.last_error = str(e)
+            return False
+
+    def pipe_open(self, pin: str, port: int) -> int | None:
+        """A loopback port on this PC that reaches the training port <port> of the member with this pin."""
+        if not PIN.match(str(pin)):
+            return None
+        try:
+            with self._request("POST", f"/pipe/open?pin={pin}&port={int(port)}", b"", timeout=10) as r:
+                p = int(json.loads(r.read(256) or b"{}").get("port") or 0)
+            return p if 1024 <= p <= 65535 else None
+        except Exception as e:
+            self.last_error = str(e)
+            return None
+
+    def pipe_close(self) -> None:
+        try:
+            with self._request("POST", "/pipe/close", b"", timeout=5):
+                pass
+        except Exception:
+            pass
+
     def heartbeat(self, hb: dict) -> dict | None:
         """Send one heartbeat; the dashboard's (trimmed) answer, or None if it can't be reached now."""
         body = json.dumps(hb, separators=(",", ":")).encode()
@@ -128,6 +209,9 @@ class MeshLink:
 
 
 # ---------------------------------------------------------------- the dashboard PC (coordinator)
+PIN = re.compile(r"^[0-9a-f]{16}$")
+
+
 def peer_pin(peer_id: str) -> str:
     """A short fingerprint of the sender's mesh identity. The dashboard keeps this, not the raw ID."""
     return hashlib.sha256(("swarmnet-peer-pin|" + peer_id).encode()).hexdigest()[:16]
@@ -150,6 +234,91 @@ def _opt_num(v):
     return None if v is None else _num(v)
 
 
+JOB_WORD = re.compile(r"^[A-Za-z0-9._-]{1,96}$")
+MODEL_ID = re.compile(r"^[A-Za-z0-9._-]{1,60}/[A-Za-z0-9._-]{1,80}$")
+DATASET_PATH = re.compile(r"^data/[A-Za-z0-9._/-]{1,120}\.jsonl$")
+TARGET = re.compile(r"^[A-Za-z0-9._]{1,40}$")
+
+
+def _int(v, lo: int, hi: int, what: str) -> int:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v != int(v) or not lo <= int(v) <= hi:
+        raise ValueError(f"bad {what}")
+    return int(v)
+
+
+def _flt(v, lo: float, hi: float, what: str) -> float:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not lo <= float(v) <= hi:
+        raise ValueError(f"bad {what}")
+    return float(v)
+
+
+def clean_mesh_assignment(a) -> dict:
+    """A training slice handed to a PC that is on the mesh, rebuilt from known fields with strict checks.
+
+    This is run twice: by the dashboard before it sends one, and again by the PC before it acts on one,
+    so neither side has to trust the other's code. The model must be a Hugging Face repo id, the dataset a
+    .jsonl under this install's own data/ folder, the other stages are named by pins (never addresses),
+    and every number has a range. Raises ValueError for anything else."""
+    if not isinstance(a, dict):
+        raise ValueError("assignment must be an object")
+    world = _int(a.get("world_size"), 1, 64, "world_size")
+    rank = _int(a.get("rank"), 0, world - 1, "rank")
+    pins = a.get("stage_pins")
+    if not isinstance(pins, list) or len(pins) != world or not all(isinstance(p, str) and PIN.match(p) for p in pins):
+        raise ValueError("a run over the mesh needs every stage's pin")
+    for k in ("job_id", "key"):
+        if not isinstance(a.get(k), str) or not JOB_WORD.match(a[k]):
+            raise ValueError(f"bad {k}")
+    if not isinstance(a.get("model"), str) or not MODEL_ID.match(a["model"]) or ".." in a["model"]:
+        raise ValueError("over the mesh the model must be a Hugging Face repo id")
+    if not isinstance(a.get("dataset"), str) or not DATASET_PATH.match(a["dataset"]) or ".." in a["dataset"]:
+        raise ValueError("over the mesh the dataset must be a .jsonl file under this install's data folder")
+    targets = a.get("lora_targets")
+    if not isinstance(targets, list) or not 1 <= len(targets) <= 16 or not all(isinstance(t, str) and TARGET.match(t) for t in targets):
+        raise ValueError("bad lora_targets")
+    ls, le = _int(a.get("layer_start"), 0, 4096, "layer_start"), _int(a.get("layer_end"), 1, 4096, "layer_end")
+    if le <= ls:
+        raise ValueError("bad layer range")
+    return {
+        "job_id": a["job_id"], "key": a["key"], "rank": rank, "world_size": world,
+        "master_addr": "", "stage_addrs": [""] * world, "stage_pins": list(pins), "route": "mesh",
+        "master_port": _int(a.get("master_port"), 1024, 65000, "master_port"),
+        "layer_start": ls, "layer_end": le, "first": bool(a.get("first")), "last": bool(a.get("last")),
+        "model": a["model"], "dataset": a["dataset"],
+        "seq_len": _int(a.get("seq_len"), 16, 65536, "seq_len"), "micro_batch": _int(a.get("micro_batch"), 1, 64, "micro_batch"),
+        "grad_accum": _int(a.get("grad_accum"), 1, 4096, "grad_accum"), "steps": _int(a.get("steps"), 1, 10_000_000, "steps"),
+        "lr": _flt(a.get("lr"), 1e-9, 1.0, "lr"), "lora_r": _int(a.get("lora_r"), 1, 512, "lora_r"),
+        "lora_alpha": _int(a.get("lora_alpha"), 1, 2048, "lora_alpha"), "save_every": _int(a.get("save_every"), 1, 1_000_000, "save_every"),
+        "lora_targets": list(targets), "vram_cap_gb": _flt(a.get("vram_cap_gb"), 0.5, 1024, "vram_cap_gb"),
+        "resume": bool(a.get("resume")), "ifname": "",
+    }
+
+
+def clean_mesh_trainer(t) -> dict:
+    """What a PC on the mesh may say about its trainer: progress numbers and short text, nothing else."""
+    empty = {"key": None, "running": False, "status": {}, "last_exit": None}
+    if not isinstance(t, dict):
+        return empty
+    key = t.get("key") if isinstance(t.get("key"), str) and JOB_WORD.match(t["key"]) else None
+    s = t.get("status") if isinstance(t.get("status"), dict) else {}
+    status = {"phase": _clip(s.get("phase", ""), 24), "detail": _clip(s.get("detail", ""), 200)}
+    for k in ("step", "total_steps"):
+        if isinstance(s.get(k), (int, float)) and not isinstance(s.get(k), bool):
+            status[k] = int(s[k])
+    for k in ("loss", "tokens_per_s", "vram_reserved_mb", "phase_pct", "loss_scale", "ts"):
+        if isinstance(s.get(k), (int, float)) and not isinstance(s.get(k), bool):
+            status[k] = float(s[k])
+    if key:
+        status["key"] = key
+    le = t.get("last_exit") if isinstance(t.get("last_exit"), dict) else None
+    last_exit = None
+    if le and isinstance(le.get("key"), str) and JOB_WORD.match(le["key"]):
+        code = le.get("code")
+        last_exit = {"key": le["key"], "code": code if isinstance(code, int) and not isinstance(code, bool)
+                     else _clip(code, 16), "log_tail": _clip(le.get("log_tail", ""), 600, True)}
+    return {"key": key, "running": bool(t.get("running")) and key is not None, "status": status, "last_exit": last_exit}
+
+
 def clean_mesh_heartbeat(hb) -> dict:
     """Rebuild a heartbeat that arrived over the mesh from known fields only, with checked types.
 
@@ -167,13 +336,15 @@ def clean_mesh_heartbeat(hb) -> dict:
         "version": _clip(hb.get("version", ""), 20), "os": _clip(hb.get("os", ""), 80),
         "code_hash": _clip(hb.get("code_hash", ""), 80), "update_state": "",
         "simulated": bool(hb.get("simulated")), "presence_only": bool(hb.get("presence_only")),
+        # A label only. Nothing arriving over the mesh is a coordinator: that is proven by the handshake.
+        "role": clean_role(hb.get("role"), allow_coordinator=False),
         "graphify": bool(hb.get("graphify")),
         # Addresses of a PC on another network mean nothing here, and are not recorded.
         "ip": "", "ts_ip": "", "via": "mesh",
         "own_mb": _num(hb.get("own_mb")), "other_mb": _num(hb.get("other_mb")),
         "user_idle_s": _num(hb.get("user_idle_s")),
-        # Never a job, a split slice or a mesh command on this channel.
-        "trainer": {"key": None, "running": False, "status": {}, "last_exit": None},
+        # Progress of a training slice this PC was given over the mesh (strictly cleaned); never a mesh command.
+        "trainer": clean_mesh_trainer(hb.get("trainer")),
         "serve_status": {"state": "off"},
         "settings": {},
         "mesh": {"built": True, "joined": True, "swarm": ""},
@@ -211,10 +382,27 @@ def clean_mesh_heartbeat(hb) -> dict:
     return out
 
 
+def try_clean_mesh_assignment(a) -> dict | None:
+    """clean_mesh_assignment, but None instead of an error (nothing to run, or something that must not be run)."""
+    if not a:
+        return None
+    try:
+        return clean_mesh_assignment(a)
+    except ValueError:
+        return None
+
+
 def filter_mesh_response(resp: dict) -> dict:
     """What a PC that joined over the mesh may be told: its settings, and whether to clear an old exit."""
     out = {k: resp.get(k) for k in RESPONSE_KEYS if k in resp}
+    if not isinstance(out.get("swarm"), dict):
+        out.pop("swarm", None)
     out["assignment"] = None
+    try:                                        # a training slice, only if it passes the same checks the PC will apply
+        if resp.get("assignment"):
+            out["assignment"] = clean_mesh_assignment(resp["assignment"])
+    except ValueError:
+        out["assignment"] = None
     out["hold"] = None
     out["serve"] = None
     out["mesh_action"] = None

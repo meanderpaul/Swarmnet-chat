@@ -36,5 +36,6 @@ jobs:
           assert 'build-flavor.txt' in names
           assert 'swarmnet_core/dashboard.html' not in names
           assert 'swarmnet_core/coordinator.py' not in names
+          assert 'swarmnet_core/panel.py' not in names
           print(manifest)
           PY

@@ -32,7 +32,7 @@ FLAVOR_FILE = "build-flavor.txt"
 FULL_FLAVOR = "full"
 CHAT_FLAVOR = "chat"
 CHAT_MARKERS = {"chat_app.py", "chat_page.html", "chat_update.py", "chat_window.py"}
-FULL_ONLY = {"swarmnet_core/dashboard.html", "swarmnet_core/coordinator.py"}
+FULL_ONLY = {"swarmnet_core/dashboard.html", "swarmnet_core/coordinator.py", "swarmnet_core/panel.py"}
 
 
 def version_tuple(v: str) -> tuple[int, ...]:

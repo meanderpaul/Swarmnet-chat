@@ -29,6 +29,7 @@ from .gpu_capability import detect_cpu_capability
 from .idle import user_idle_seconds
 from . import meshlink
 from .meshlink import MESH_API, MeshLink
+from .roles import own_role
 from .power import SleepGuard, read_power
 from .serving import Serving
 from .throttle import NodeSettings, Throttle, PAUSED
@@ -204,7 +205,10 @@ class Node:
                "--throttle-file", str(self.paths["throttle"]),
                "--work-dir", str(self.dir / "work")]
         env = dict(os.environ)
-        self.ip = lan_ip_towards(self.coordinator)        # Wi-Fi may have handed out a new address
+        env["SWARMNET_HOME"] = str(self.home)
+        env["SWARMNET_MESH_API"] = os.environ.get("SWARMNET_MESH_API") or MESH_API
+        if self.coordinator:
+            self.ip = lan_ip_towards(self.coordinator)    # Wi-Fi may have handed out a new address
         ifname = assignment.get("ifname") or interface_for_ip(self.ip)
         self.log(f"training traffic on network adapter {ifname or '(auto)'} ({self.ip})")
         log = open(self.log_path, "ab")
@@ -312,7 +316,7 @@ class Node:
             dec.state, dec.duty, dec.reason = PAUSED, 0.0, "Chat-only node: connected for presence, not sharing GPU work"
         hb = {
             "node_id": self.node_id, "name": self.name, "owner": self.owner, "ip": self.ip, "version": __version__,
-            "presence_only": self.presence_only,
+            "presence_only": self.presence_only, "role": own_role(), "mesh_pin": self._own_pin(),
             "code_hash": self.code_hash, "update_state": self.update_state,
             "os": f"{platform.system()} {platform.release()}", "simulated": self.simulate,
             "gpu": None if reading is None else {
@@ -356,7 +360,9 @@ class Node:
         if self.transport == "mesh":
             # Over the internet the dashboard may only change this PC's settings. Whatever else arrives
             # (work, commands, code offers) is ignored here too, in case the dashboard side were altered.
-            resp = {k: resp[k] for k in ("settings", "clear_exit") if k in resp}
+            resp = {k: resp[k] for k in ("settings", "clear_exit", "swarm") if k in resp} | (
+                {"assignment": a} if (a := meshlink.try_clean_mesh_assignment(resp.get("assignment"))) else {})
+        self._save_swarm_view(resp.get("swarm"))
         if resp.get("settings"):
             new = NodeSettings.from_dict(resp["settings"])
             if new.to_dict() != self.settings.to_dict():
@@ -394,6 +400,16 @@ class Node:
         if resp.get("clear_exit"):
             self.last_exit = None
             self.evicted_key = None
+
+    def _save_swarm_view(self, view) -> None:
+        """Keep the coordinators-and-GPUs view the dashboard sent, so this PC's panel can show it even
+        when this PC is not a coordinator. It is data to display, never acted on."""
+        if not isinstance(view, dict) or not isinstance(view.get("coordinators"), list):
+            return
+        try:
+            write_json_atomic(self.dir / "swarm_view.json", {**view, "received_at": time.time()})
+        except (OSError, TypeError, ValueError):
+            pass
 
     def _write_connection_status(self, ok: bool) -> None:
         now = time.time()
@@ -527,6 +543,14 @@ class Node:
             if not quiet:
                 self.log(f"coordinator unreachable: {e}")
             return None
+
+    def _own_pin(self) -> str:
+        """This PC's mesh pin, so a coordinator on this network can name it to stages that are only on the mesh."""
+        if self.link is None:
+            return ""
+        if not getattr(self, "_pin", ""):
+            self._pin = self.link.own_pin()
+        return self._pin
 
     def _want_link(self) -> bool:
         """Sharing this PC over the internet is the owner's choice: a flag, the environment, or the saved

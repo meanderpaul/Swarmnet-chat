@@ -14,7 +14,7 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 LEFT_OUT = {"python", "bin", "data", "__pycache__"}
-FULL_ONLY = {"swarmnet_core/dashboard.html", "swarmnet_core/coordinator.py"}
+FULL_ONLY = {"swarmnet_core/dashboard.html", "swarmnet_core/coordinator.py", "swarmnet_core/panel.py"}
 
 
 def build(chat_dir: Path, out_dir: Path) -> dict:

@@ -223,7 +223,7 @@ class GpuShare(threading.Thread):
     def start_node(self, coordinator: str) -> None:
         # This app runs the mesh itself (MeshKeeper), so the node agent uses that one and starts none.
         self.node_presence_only = self.presence_only()
-        env = dict(os.environ, SWARMNET_HOME=str(data_dir()), SWARMNET_OWNER=NODE_OWNER,
+        env = dict(os.environ, SWARMNET_HOME=str(data_dir()), SWARMNET_OWNER=NODE_OWNER, SWARMNET_ROLE="chat",
                    SWARMNET_NO_CODE_UPDATES="1", PYTHONUNBUFFERED="1",
                    SWARMNET_PRESENCE_ONLY="1" if self.node_presence_only else "0",
                    SWARMNET_MESH_API="http://" + MESH_API, SWARMNET_MESH_EXTERNAL="1")
@@ -319,9 +319,19 @@ class GpuShare(threading.Thread):
                 text += f" ({conn['error']})"
         else:
             state, text = self.state, "Node: starting"
+        swarm = {}
+        try:
+            view = json.loads((data_dir() / socket.gethostname() / "swarm_view.json").read_text())
+            totals = view.get("totals") if isinstance(view, dict) else None
+            if isinstance(totals, dict) and time.time() - float(view.get("received_at") or 0) < 180:
+                # Aggregate counts only: provider and coordinator identities never reach the Chat UI.
+                swarm = {k: int(totals[k]) for k in ("coordinators_online", "online_nodes")
+                         if isinstance(totals.get(k), (int, float)) and not isinstance(totals.get(k), bool)}
+        except (OSError, ValueError, TypeError):
+            pass
         return {"state": state, "text": text, "presence_only": self.presence_only(),
                 "transport": conn.get("transport", ""), "path": conn.get("path", ""),
-                "last_ok_at": conn.get("last_ok_at", 0), "error": conn.get("error", "")}
+                "last_ok_at": conn.get("last_ok_at", 0), "error": conn.get("error", ""), "swarm": swarm}
 
     def stop(self) -> None:
         self.stopping = True

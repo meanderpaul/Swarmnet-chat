@@ -173,7 +173,12 @@ func (n *node) handleNode(s network.Stream) {
 
 // forwardHeartbeat hands the body to the dashboard process on this PC (loopback only).
 func (n *node) forwardHeartbeat(ctx context.Context, from peer.ID, body []byte) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, n.coordUpstream+upstreamPath, bytes.NewReader(body))
+	return n.forwardUpstream(ctx, from, upstreamPath, body)
+}
+
+// forwardUpstream POSTs a JSON body to one fixed path of the dashboard process on this PC.
+func (n *node) forwardUpstream(ctx context.Context, from peer.ID, path string, body []byte) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, n.coordUpstream+path, bytes.NewReader(body))
 	if err != nil {
 		return nil, errors.New("dashboard address is invalid")
 	}
@@ -280,9 +285,12 @@ var errNoCoordinator = errors.New("no coordinator found yet")
 func (n *node) coordinatorLoop(ctx context.Context, rd *drouting.RoutingDiscovery, ns string) {
 	for {
 		wait := 30 * time.Second
-		if _, _, ok := n.coordinatorPeer(); ok {
+		if _, _, ok := n.coordinatorPeer(); ok && n.coordUpstream == "" {
 			wait = 3 * time.Minute
 		} else {
+			if n.coordUpstream != "" {
+				wait = 60 * time.Second // a coordinator keeps looking: more than one may exist
+			}
 			fctx, cancel := context.WithTimeout(ctx, 40*time.Second)
 			if ch, err := rd.FindPeers(fctx, coordNS(ns)); err == nil {
 				for ai := range ch {

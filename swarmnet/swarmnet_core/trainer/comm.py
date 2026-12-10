@@ -99,9 +99,20 @@ class Pipe:
     """Connections of one stage to its neighbours and to rank 0."""
 
     def __init__(self, rank: int, world: int, addrs: list[str], base_port: int, key: str,
-                 status: Callable[[str], None] | None = None, connect_minutes: float = CONNECT_MINUTES):
+                 status: Callable[[str], None] | None = None, connect_minutes: float = CONNECT_MINUTES,
+                 pins: list[str] | None = None, tunnel=None):
+        """pins[r], when set, is stage r's mesh pin: that stage is reached through `tunnel` (a MeshLink:
+        pipe_allow / pipe_open), so it can be on any network. This is the first choice. If a stage also has
+        an address (it is on this network) and the tunnel can't reach it, the address is tried as a fallback.
+        A stage with only an address is reached by it, as before."""
         if len(addrs) != world:
             raise ValueError(f"need {world} stage addresses, got {len(addrs)}")
+        if pins is not None and len(pins) != world:
+            raise ValueError(f"need {world} stage pins, got {len(pins)}")
+        self.peers = [p or "" for p in (pins or [""] * world)]
+        self.tunnel = tunnel
+        if any(self.peers[r] for r in range(world) if r != rank) and tunnel is None:
+            raise ValueError("stages on the mesh need a tunnel")
         self.rank, self.world, self.addrs, self.base, self.key = rank, world, addrs, base_port, key
         self.status = status or (lambda msg: None)
         self.prev: socket.socket | None = None     # link to rank-1 (we dialed it)
@@ -114,7 +125,7 @@ class Pipe:
 
     # -- names for messages
     def _who(self, r: int) -> str:
-        return f"stage {r} ({self.addrs[r]})"
+        return f"stage {r} ({'over the mesh' if self.peers[r] else self.addrs[r]})"
 
     # -- setup
     def _connect(self, budget_s: float) -> None:
@@ -134,8 +145,14 @@ class Pipe:
                 ls.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
             else:
                 ls.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            others = [self.peers[r] for r in range(self.world) if r != self.rank]
+            lan_too = any(self.addrs[r] for r in range(self.world) if r != self.rank)
+            mesh_only = all(others) and not lan_too
+            if any(others):
+                # Mesh peers reach this port through the tunnel, which dials loopback; allow only them.
+                self.tunnel.pipe_allow([port], [p for p in others if p])
             try:
-                ls.bind(("0.0.0.0", port))
+                ls.bind(("127.0.0.1" if mesh_only else "0.0.0.0", port))
             except OSError as e:
                 raise LinkError(f"port {port} on this PC is already in use ({e}); "
                                 "an old training process may still be running") from None
@@ -198,9 +215,23 @@ class Pipe:
     def _dial(self, r: int, kind: str, deadline: float) -> socket.socket:
         host, port = self.addrs[r], self.base + r
         last = ""
+        tunnel_fails = 0                              # a stage on this network is tried directly after a few misses
         while time.time() < deadline:
             try:
-                s = socket.create_connection((host, port), timeout=5)
+                s = None
+                if self.peers[r] and not (host and tunnel_fails >= 3):
+                    lp = self.tunnel.pipe_open(self.peers[r], port)
+                    try:
+                        if not lp:
+                            raise OSError("the mesh program has no route to that stage yet")
+                        s = socket.create_connection(("127.0.0.1", lp), timeout=20)
+                    except OSError:
+                        tunnel_fails += 1
+                        if not host:
+                            raise
+                        s = None                      # it is also on this network: try it directly below
+                if s is None:
+                    s = socket.create_connection((host, port), timeout=5)
             except OSError as e:
                 last = str(e)
                 self.status(f"can't reach {self._who(r)} on port {port} yet ({last[:60]})")
@@ -222,6 +253,8 @@ class Pipe:
             except OSError as e:
                 s.close()
                 last = str(e)
+                if self.peers[r]:
+                    tunnel_fails += 1             # the forwarder took the call but the far end wasn't there
                 time.sleep(2)
         raise LinkError(f"couldn't reach {self._who(r)} on port {port} for {CONNECT_MINUTES} minutes ({last}). "
                         "Is SwarmNet running there, and does its firewall allow incoming connections?")
@@ -278,3 +311,5 @@ class Pipe:
                     s.close()
                 except OSError:
                     pass
+        if self.tunnel is not None and any(self.peers):
+            self.tunnel.pipe_close()
