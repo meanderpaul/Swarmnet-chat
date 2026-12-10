@@ -22,7 +22,7 @@ def build(chat_dir: Path, out_dir: Path) -> dict:
     from swarmnet_core import updates
     files = []
     for rel, p in updates.code_files(chat_dir):
-        if PurePosixPath(rel).parts[0] in LEFT_OUT or rel in FULL_ONLY:
+        if PurePosixPath(rel).parts[0] in LEFT_OUT or rel in FULL_ONLY or rel == "build-flavor.txt":
             continue
         files.append((rel, p))
     buf = io.BytesIO()

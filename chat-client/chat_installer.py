@@ -117,7 +117,7 @@ def copy_files() -> None:
     shutil.copytree(REPO_SWARMNET / "assets", APP / "assets", ignore=skip, dirs_exist_ok=True)
     for f in ("swarmnet.py", "requirements-node.txt"):
         shutil.copy2(REPO_SWARMNET / f, APP / f)
-    for f in ("chat_app.py", "chat_update.py", "chat_page.html", "SwarmNetChat.cs"):
+    for f in ("chat_app.py", "chat_update.py", "chat_page.html", "chat_window.py", "chat_state.py", "chat_version.py", "SwarmNetChat.cs"):
         shutil.copy2(HERE / f, APP / f)
     (APP / "build-flavor.txt").write_text("chat\n", encoding="utf-8")
     ok("copied")

@@ -4,18 +4,24 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("SwarmNet Chat")]
 [assembly: System.Reflection.AssemblyProduct("SwarmNet Chat")]
 [assembly: System.Reflection.AssemblyDescription("Chat with the SwarmNet model")]
-[assembly: System.Reflection.AssemblyVersion("0.1.0.0")]
+[assembly: System.Reflection.AssemblyVersion("0.10.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.10.0.0")]
 
 static class SwarmNetChatLauncher
 {
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    static extern int SetCurrentProcessExplicitAppUserModelID(string appID);
+
     [STAThread]
     static int Main(string[] args)
     {
+        SetCurrentProcessExplicitAppUserModelID("Wildland.SwarmNetChat");
         string root = Path.GetDirectoryName(Application.ExecutablePath);
         // The ready-made download carries its own Python; an install from the repo uses .venv.
         string pyw = Path.Combine(root, @"python\pythonw.exe");

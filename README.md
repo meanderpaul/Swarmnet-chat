@@ -6,7 +6,16 @@ SwarmNet Chat is the light, user-facing Windows app for chatting with a SwarmNet
 
 This repository is now the public source home for the Chat window, its installer, and its updater. The baseline imported here is **SwarmNet Chat 0.9.48**, the last shared-core Chat release. That version number followed the Desktop/Core version count, not a separate Chat-only history.
 
-Future Chat releases use their own version track, starting with **Chat 0.10.0**. Desktop/Core compatibility is stated separately from the Chat version. For this baseline, Chat 0.9.48 is compatible with Desktop/Core 0.9.48.
+Chat releases use their own version track. **Chat 0.10.0** is the first separately versioned grouped interface update and is compatible with Desktop/Core 0.9.48 or newer. Included updates, each fully implemented in this grouped release:
+
+1. Native SwarmNet Chat window with its own icon and app identity, with no Edge, browser fallback, or WebView2.
+2. Saved local conversations with jump, search, rename, context-use warning, split recommendation, and editable summary seed.
+3. Plain node connection status and active node registration/heartbeat through the existing runtime.
+4. Agent/model/adapter/Graphify rollout notice from real coordinator serving, update, Graphify, or Chat updater state.
+5. Training progress from real coordinator job metrics, or signed public aggregate counts when only the mesh aggregate is reachable.
+6. Chat-only package flavor guard and public-repo CI/package proof.
+
+Coin, staking, voting, and voice companion are deferred from Chat 0.10.0, not stubbed.
 
 The private Desktop repository still contains a fallback copy of the Chat source until the Chat 0.10.0 package boundary is proven. Experimental network work is not part of this baseline.
 

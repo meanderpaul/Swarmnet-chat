@@ -31,7 +31,7 @@ MAX_PACKAGE = 30 * 2**20
 FLAVOR_FILE = "build-flavor.txt"
 FULL_FLAVOR = "full"
 CHAT_FLAVOR = "chat"
-CHAT_MARKERS = {"chat_app.py", "chat_page.html", "chat_update.py"}
+CHAT_MARKERS = {"chat_app.py", "chat_page.html", "chat_update.py", "chat_window.py"}
 FULL_ONLY = {"swarmnet_core/dashboard.html", "swarmnet_core/coordinator.py"}
 
 
@@ -40,6 +40,12 @@ def version_tuple(v: str) -> tuple[int, ...]:
 
 
 def local_version(root: Path = ROOT) -> str:
+    # Chat has its own version track. Desktop/Core keeps swarmnet_core.__version__.
+    chat_version = root / "chat_version.py"
+    if chat_version.exists() and flavor_of_root(root) == CHAT_FLAVOR:
+        m = re.search(r'CHAT_VERSION\s*=\s*"([^"]+)"', chat_version.read_text())
+        if m:
+            return m.group(1)
     m = re.search(r'__version__\s*=\s*"([^"]+)"', (root / "swarmnet_core" / "__init__.py").read_text())
     return m.group(1) if m else "0"
 
@@ -155,6 +161,10 @@ def inspect_package(data: bytes, expected_flavor: str | None = None) -> tuple[st
         if rel.endswith((".py", ".html", ".md", ".txt", ".json", ".sh", ".cmd", ".cs", ".go", ".mod", ".css", ".js")):
             d = d.replace(b"\r\n", b"\n")
         h.update(rel.encode() + b"\0" + hashlib.sha256(d).digest())
+    if flavor == CHAT_FLAVOR and "chat_version.py" in names:
+        m = re.search(rb'CHAT_VERSION\s*=\s*"([^"]+)"', z.read("chat_version.py"))
+        if m:
+            return h.hexdigest(), m.group(1).decode()
     m = re.search(rb'__version__\s*=\s*"([^"]+)"', z.read("swarmnet_core/__init__.py"))
     return h.hexdigest(), (m.group(1).decode() if m else "0")
 

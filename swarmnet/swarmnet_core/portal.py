@@ -17,7 +17,7 @@ import urllib.request
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 MAX_BODY = 256 << 10
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
@@ -248,7 +248,11 @@ def make_handler(portal: Portal):
                                              "model_available": available, "access": "libp2p"})
             fn = (portal.config.app_get or {}).get(path)
             if fn is not None:
-                return self._send_json(200, fn())
+                query = parse_qs(urlparse(self.path).query)
+                try:
+                    return self._send_json(200, fn(query.get("query", [""])[0]))
+                except TypeError:
+                    return self._send_json(200, fn())
             if path == "/v1/models":
                 return self._send_json(200, {"object": "list", "data": [{"id": portal.config.model, "object": "model", "owned_by": "swarmnet"}]})
             return self._send_json(404, {"error": {"message": "not found", "type": "invalid_request_error"}})

@@ -27,7 +27,6 @@ import subprocess
 import sys
 import threading
 import time
-import webbrowser
 from pathlib import Path
 
 APP = Path(__file__).resolve().parent
@@ -302,7 +301,12 @@ class GpuShare(threading.Thread):
         except (OSError, ValueError):
             pass
         fresh = bool(conn.get("last_ok_at")) and time.time() - float(conn["last_ok_at"]) < 15
-        if not self.joined():
+        cfg = load_cfg()
+        if cfg.get("paused"):
+            state, text = "paused", "Node: paused (chat-only presence may still heartbeat)"
+        elif conn.get("error") and "incompatible" in str(conn["error"]).lower():
+            state, text = "incompatible", f"Node: chat-only, incompatible ({conn['error']})"
+        elif not self.joined():
             state, text = "not_joined", "Node: not joined yet"
         elif fresh and conn.get("state") == "connected":
             where = "over the internet" if conn.get("transport") == "mesh" else "on this network"
@@ -337,26 +341,10 @@ def start_portal(app_get: dict | None = None, app_post: dict | None = None) -> N
     log(f"chat page on {CHAT_URL}")
 
 
-def edge_path() -> str | None:
-    if not WIN:
-        return None
-    for base in (os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles"), os.environ.get("LOCALAPPDATA")):
-        if base:
-            p = Path(base) / "Microsoft" / "Edge" / "Application" / "msedge.exe"
-            if p.exists():
-                return str(p)
-    return None
-
-
 def open_window() -> None:
-    """The chat in its own app window (Edge app mode), not a browser tab."""
-    edge = edge_path()
-    if edge:
-        subprocess.Popen([edge, f"--app={CHAT_URL}", f"--user-data-dir={data_dir() / 'window'}",
-                          "--no-first-run", "--no-default-browser-check", "--window-size=940,800"],
-                         creationflags=subprocess.DETACHED_PROCESS if WIN else 0)
-    else:
-        webbrowser.open(CHAT_URL)
+    """Open the native SwarmNet Chat window. No Edge, browser fallback, or WebView2."""
+    subprocess.Popen([console_python(), str(APP / "chat_window.py")], cwd=str(APP),
+                     creationflags=hidden_flags())
 
 
 # ---------------------------------------------------------------- single instance
@@ -401,14 +389,72 @@ class App:
         self.gpu = GpuShare()
         self.icon = None
         from chat_update import Updater
-        from swarmnet_core import __version__
-        self.updater = Updater(APP, data_dir(), log, __version__)
+        from chat_version import CHAT_VERSION
+        from chat_state import ConversationStore
+        self.updater = Updater(APP, data_dir(), log, CHAT_VERSION)
+        self.conversations = ConversationStore(data_dir())
 
     def update_view(self) -> dict:
         return self.updater.view()
 
     def node_view(self) -> dict:
         return self.gpu.status()
+
+    def network_view(self) -> dict:
+        """Real coordinator state on LAN, else signed public aggregate over HTTPS.
+
+        Only sanitized job/serving/update/Graphify fields are retained. No
+        provider names, addresses, logs, or owner controls are exposed.
+        """
+        now = time.time()
+        cached = getattr(self, "_network_cache", None)
+        if cached and now - cached[0] < 10:
+            return cached[1]
+        result = {}
+        coordinator = self.gpu.coordinator or load_cfg().get("coordinator", "")
+        try:
+            import urllib.request
+            if coordinator and coordinator != MESH_ROUTE:
+                with urllib.request.urlopen(coordinator.rstrip("/") + "/api/state", timeout=2) as r:
+                    state = json.loads(r.read(2_000_000).decode())
+                job = state.get("job") if isinstance(state.get("job"), dict) else {}
+                result = {
+                    "job": {"status": job.get("status"), "status_reason": job.get("status_reason"),
+                            "form": {"model": (job.get("form") or {}).get("model"), "steps": (job.get("form") or {}).get("steps")},
+                            "metrics": (job.get("metrics") or [])[-20:], "best_loss": job.get("best_loss")} if job else {},
+                    "serve": state.get("serve") or {}, "update": state.get("update") or {},
+                    "graphify": state.get("graphify") or {}}
+            else:
+                url = os.environ.get("SWARMNET_MONITOR_URL", "https://swarmnet-monitor.swarmnet-monitor.workers.dev")
+                with urllib.request.urlopen(url.rstrip("/") + "/api/public", timeout=3) as r:
+                    result = {"public": json.loads(r.read(100_000).decode())}
+        except Exception as e:
+            result = {"error": type(e).__name__}
+        self._network_cache = (now, result)
+        return result
+
+    def state_view(self) -> dict:
+        from chat_state import app_state
+        return app_state(data_dir(), self.node_view(), self.update_view(), self.network_view())
+
+    def conversations_view(self, query: str = "") -> dict:
+        return {"conversations": self.conversations.list(query)}
+
+    def conversation_create(self, body: dict | None = None) -> dict:
+        body = body or {}
+        return self.conversations.create(body.get("title", "New chat"), body.get("messages"), body.get("summary", ""))
+
+    def conversation_save(self, body: dict | None = None) -> dict:
+        body = body or {}
+        return self.conversations.save(body.get("id", ""), body.get("messages", []), body.get("title")) or {"ok": False, "error": "conversation not found"}
+
+    def conversation_rename(self, body: dict | None = None) -> dict:
+        body = body or {}
+        return self.conversations.rename(body.get("id", ""), body.get("title", "")) or {"ok": False, "error": "conversation not found"}
+
+    def conversation_split(self, body: dict | None = None) -> dict:
+        body = body or {}
+        return self.conversations.split(body.get("id", ""), body.get("summary")) or {"ok": False, "error": "conversation not found"}
 
     def update_restart(self, _body: dict | None = None) -> dict:
         """The person said yes (chat window or tray): install the checked update and start again."""
@@ -447,8 +493,13 @@ class App:
             self.quit()
 
     def run(self, background: bool) -> None:
-        start_portal({"/api/app/update": self.update_view, "/api/app/node": self.node_view},
-                     {"/api/app/update/restart": self.update_restart})
+        start_portal({"/api/app/update": self.update_view, "/api/app/node": self.node_view,
+                      "/api/app/state": self.state_view, "/api/app/conversations": self.conversations_view},
+                     {"/api/app/update/restart": self.update_restart,
+                      "/api/app/conversations": self.conversation_create,
+                      "/api/app/conversations/save": self.conversation_save,
+                      "/api/app/conversations/rename": self.conversation_rename,
+                      "/api/app/conversations/split": self.conversation_split})
         self.updater.start()
         self.mesh.start()
         self.gpu.start()
