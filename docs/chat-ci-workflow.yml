@@ -1,0 +1,40 @@
+name: SwarmNet Chat CI
+on:
+  push:
+    branches: [main, chat-0.10-interface]
+  pull_request:
+jobs:
+  test-and-package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+      - run: python -m pip install pytest numpy
+      - run: python -m pytest -q chat-client/tests swarmnet/tests/test_build_flavor.py
+      - run: go test ./...
+        working-directory: swarmnet/mesh
+      - name: Build isolated Chat package proof
+        run: |
+          rm -rf /tmp/chat-package /tmp/chat-out
+          mkdir -p /tmp/chat-package
+          cp -R chat-client/* /tmp/chat-package/
+          cp -R swarmnet/swarmnet_core swarmnet/assets swarmnet/mesh /tmp/chat-package/
+          cp swarmnet/swarmnet.py swarmnet/requirements-node.txt swarmnet/requirements-node-amd.txt /tmp/chat-package/
+          rm -rf /tmp/chat-package/tests
+          printf 'chat\n' > /tmp/chat-package/build-flavor.txt
+          python chat-client/make_update.py /tmp/chat-package /tmp/chat-out
+          python - <<'PY'
+          import json, zipfile
+          manifest=json.load(open('/tmp/chat-out/update.json'))
+          assert manifest['version']=='0.10.0', manifest
+          names=zipfile.ZipFile('/tmp/chat-out/'+manifest['file']).namelist()
+          assert 'build-flavor.txt' in names
+          assert 'swarmnet_core/dashboard.html' not in names
+          assert 'swarmnet_core/coordinator.py' not in names
+          print(manifest)
+          PY
