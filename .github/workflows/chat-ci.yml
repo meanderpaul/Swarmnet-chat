@@ -284,22 +284,27 @@ jobs:
 
           Install: download **SwarmNetChat-windows.zip**, unzip it, double-click **Install SwarmNet Chat**, and paste the SwarmNet invite code you were given. The download includes its own Python with Tk support and the mesh program.
           EOF
+          find release-assets -type f -print
+          windows_zip=$(find release-assets -name SwarmNetChat-windows.zip -print -quit)
+          update_zip=$(find release-assets -name SwarmNetChat-update-0.10.0.zip -print -quit)
+          update_json=$(find release-assets -name update.json -print -quit)
+          test -n "$windows_zip" && test -n "$update_zip" && test -n "$update_json"
           if gh release view "$RELEASE_TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
             gh release edit "$RELEASE_TAG" --repo "$GH_REPO" \
               --title 'SwarmNet Chat 0.10.0' \
               --notes-file release-notes.md \
               --latest
             gh release upload "$RELEASE_TAG" --repo "$GH_REPO" --clobber \
-              release-assets/SwarmNetChat-windows.zip \
-              release-assets/SwarmNetChat-update-0.10.0.zip \
-              release-assets/update.json
+              "$windows_zip" \
+              "$update_zip" \
+              "$update_json"
           else
             gh release create "$RELEASE_TAG" --repo "$GH_REPO" \
               --target "$GITHUB_SHA" \
               --title 'SwarmNet Chat 0.10.0' \
               --notes-file release-notes.md \
               --latest \
-              release-assets/SwarmNetChat-windows.zip \
-              release-assets/SwarmNetChat-update-0.10.0.zip \
-              release-assets/update.json
+              "$windows_zip" \
+              "$update_zip" \
+              "$update_json"
           fi
