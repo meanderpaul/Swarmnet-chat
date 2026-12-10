@@ -80,6 +80,16 @@ class Runnervmadfh8CiIsolationTests(unittest.TestCase):
         self.assertIn("Background Chat smoke ran in isolated CI test swarm", workflow)
         self.assertIn("connected to the public libp2p network", workflow)
         self.assertIn("test_isolation.py", workflow)
+        # Speed guards: stale branch runs cancel, tag/manual publish runs do
+        # not, Ubuntu and Windows run in parallel, publish still needs both,
+        # and smoke hangs fail bounded with diagnostics.
+        self.assertIn("github.ref_type != 'tag'", workflow)
+        self.assertIn("inputs.publish", workflow)
+        self.assertNotIn("    needs: test\n", workflow)
+        self.assertIn("needs: [test, windows]", workflow)
+        self.assertIn("timeout-minutes: 4", workflow)
+        self.assertIn("Wait-Bounded $install 45 'install'", workflow)
+        self.assertIn("Smoke diagnostics on failure", workflow)
 
     def test_launch_paths_are_guarded(self):
         expectations = {

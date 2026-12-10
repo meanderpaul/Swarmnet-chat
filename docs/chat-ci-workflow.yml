@@ -18,7 +18,9 @@ permissions:
 
 concurrency:
   group: swarmnet-chat-ci-${{ github.ref }}
-  cancel-in-progress: false
+  # Superseded branch/PR runs cancel instead of queueing behind a hung
+  # smoke test. Tag releases and manual publish runs are never cancelled.
+  cancel-in-progress: ${{ github.ref_type != 'tag' && !(github.event_name == 'workflow_dispatch' && inputs.publish) }}
 
 env:
   CHAT_VERSION: '0.10.3'
@@ -33,15 +35,21 @@ jobs:
   test:
     name: Ubuntu tests
     runs-on: ubuntu-latest
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            swarmnet/requirements-node.txt
+            chat-client/SwarmNetChat.spec
       - uses: actions/setup-go@v5
         with:
           go-version: 'stable'
-          cache: false
+          cache: true
+          cache-dependency-path: swarmnet/mesh/go.sum
       - name: Create ephemeral isolated CI test swarm
         shell: bash
         run: |
@@ -52,7 +60,7 @@ jobs:
           test "$SWARMNET_DISABLE_PUBLIC_BOOTSTRAP" = '1'
       - name: Python tests
         run: |
-          python -m pip install --upgrade pip pytest numpy
+          python -m pip install pytest numpy
           python -m pytest -q chat-client/tests swarmnet/tests/test_build_flavor.py
       - name: Go vet, test, and build mesh
         working-directory: swarmnet/mesh
@@ -69,9 +77,8 @@ jobs:
 
   windows:
     name: Windows package
-    needs: test
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 12
     defaults:
       run:
         shell: pwsh
@@ -81,10 +88,15 @@ jobs:
         id: python
         with:
           python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            swarmnet/requirements-node.txt
+            chat-client/SwarmNetChat.spec
       - uses: actions/setup-go@v5
         with:
           go-version: 'stable'
-          cache: false
+          cache: true
+          cache-dependency-path: swarmnet/mesh/go.sum
       - name: Create ephemeral isolated CI test swarm
         run: |
           $id = 'ci-' + [Guid]::NewGuid().ToString('N')
@@ -144,8 +156,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           go get $env:LIBP2P $env:KADDHT github.com/multiformats/go-multiaddr@v0.16.1
           go mod tidy
-          go vet ./...
-          go test -count=1 ./...
+          # Vet/test run in the parallel Ubuntu job; publish needs both jobs.
           go build -trimpath -ldflags '-s -w -H=windowsgui' -o ..\..\dist\SwarmNetChat\bin\swarmnet-mesh.exe .
           $versionOut = Join-Path $env:RUNNER_TEMP 'swarmnet-mesh-version.txt'
           $versionProc = Start-Process -FilePath ..\..\dist\SwarmNetChat\bin\swarmnet-mesh.exe -ArgumentList @('version') -RedirectStandardOutput $versionOut -Wait -PassThru
@@ -154,7 +165,7 @@ jobs:
 
       - name: Build one-file SwarmNetChat.exe
         run: |
-          python -m pip install --upgrade pip pyinstaller 'pystray>=0.19' 'Pillow>=10' numpy
+          python -m pip install pyinstaller 'pystray>=0.19' 'Pillow>=10' numpy
           python -m PyInstaller --clean --noconfirm chat-client\SwarmNetChat.spec
           if (-not (Test-Path dist\SwarmNetChat.exe)) { throw 'One-file SwarmNetChat.exe did not build' }
           $fileVersion = (Get-Item dist\SwarmNetChat.exe).VersionInfo.FileVersion
@@ -165,12 +176,22 @@ jobs:
           if (-not (Test-Path dist\SwarmNetChat\SwarmNetChat.exe)) { throw 'Fallback package is missing SwarmNetChat.exe' }
 
       - name: Smoke-test one-file executable
+        timeout-minutes: 4
         run: |
+          function Wait-Bounded($proc, $seconds, $label) {
+            if (-not $proc.WaitForExit($seconds * 1000)) {
+              Write-Host "::error::Smoke timeout after $seconds seconds: $label (pid $($proc.Id))"
+              Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'SwarmNetChat|swarmnet-mesh|cmd|conhost' } | Select-Object ProcessId,ParentProcessId,Name,CommandLine | Format-Table -AutoSize | Out-String | Write-Host
+              try { $proc.Kill($true) } catch { try { $proc.Kill() } catch {} }
+              throw "Smoke timeout after $seconds seconds: $label"
+            }
+          }
           try {
           $testApp = Join-Path $env:RUNNER_TEMP 'SwarmNetChat-onefile-test'
           $selfOut = Join-Path $env:RUNNER_TEMP 'swarmnetchat-self-test.json'
           $selfErr = Join-Path $env:RUNNER_TEMP 'swarmnetchat-self-test.err'
-          $self = Start-Process -FilePath dist\SwarmNetChat.exe -ArgumentList @('--self-test','--install-dir',$testApp) -RedirectStandardOutput $selfOut -RedirectStandardError $selfErr -Wait -PassThru
+          $self = Start-Process -FilePath dist\SwarmNetChat.exe -ArgumentList @('--self-test','--install-dir',$testApp) -RedirectStandardOutput $selfOut -RedirectStandardError $selfErr -PassThru
+          Wait-Bounded $self 45 'self-test'
           $out = Get-Content $selfOut -Raw
           if (Test-Path $selfErr) { Get-Content $selfErr | Write-Host }
           Write-Host $out
@@ -181,7 +202,8 @@ jobs:
           if ($result.checks.mesh_version -ne '0.5.0') { throw 'One-file embedded mesh version mismatch' }
           if ($result.checks.ci_isolated -ne $true) { throw 'One-file self-test was not CI-isolated' }
           Write-Host '::notice::Smoke phase install'
-          $install = Start-Process -FilePath dist\SwarmNetChat.exe -ArgumentList @('--install','--yes','--no-gpu','--no-launch','--no-shortcuts','--no-firewall','--install-dir',$testApp) -Wait -PassThru
+          $install = Start-Process -FilePath dist\SwarmNetChat.exe -ArgumentList @('--install','--yes','--no-gpu','--no-launch','--no-shortcuts','--no-firewall','--install-dir',$testApp) -PassThru
+          Wait-Bounded $install 45 'install'
           if ($install.ExitCode -ne 0) { throw 'One-file install smoke test failed' }
           foreach ($rel in @('SwarmNetChat.exe','bin\swarmnet-mesh.exe','build-flavor.txt','assets\swarmnet.ico')) {
             if (-not (Test-Path (Join-Path $testApp $rel))) { throw "Installed one-file build missing $rel" }
@@ -196,7 +218,8 @@ jobs:
           Set-Content -Path (Join-Path $migrationApp 'python\python.exe') -Value 'old bundled python marker' -Encoding ascii
           Set-Content -Path (Join-Path $migrationApp 'chat_app.py') -Value '# 0.10.1 style install' -Encoding ascii
           Write-Host '::notice::Smoke phase migration'
-          $migration = Start-Process -FilePath dist\SwarmNetChat.exe -ArgumentList @('--install','--yes','--no-gpu','--no-launch','--no-shortcuts','--no-firewall','--install-dir',$migrationApp) -Wait -PassThru
+          $migration = Start-Process -FilePath dist\SwarmNetChat.exe -ArgumentList @('--install','--yes','--no-gpu','--no-launch','--no-shortcuts','--no-firewall','--install-dir',$migrationApp) -PassThru
+          Wait-Bounded $migration 45 'migration install'
           if ($migration.ExitCode -ne 0) { throw 'Migration install smoke test failed' }
           if ((Get-Content (Join-Path $migrationApp 'data\conversations.json') -Raw) -notmatch 'keep-me') { throw 'Migration lost conversations' }
           if ((Get-Content (Join-Path $migrationApp 'data\chat.json') -Raw) -notmatch 'paused') { throw 'Migration lost chat settings' }
@@ -209,21 +232,24 @@ jobs:
           $cmdOut = Join-Path $env:RUNNER_TEMP 'swarmnetchat-cmd-install.out'
           $cmdErr = Join-Path $env:RUNNER_TEMP 'swarmnetchat-cmd-install.err'
           Write-Host '::notice::Smoke phase cmd-install'
-          $cmdInstall = Start-Process -FilePath $installCmd -ArgumentList @('--yes','--no-gpu','--no-launch','--no-shortcuts','--no-firewall','--install-dir',$cmdTarget) -WorkingDirectory $env:RUNNER_TEMP -RedirectStandardInput $stdinFile -RedirectStandardOutput $cmdOut -RedirectStandardError $cmdErr -Wait -PassThru
+          $cmdInstall = Start-Process -FilePath $installCmd -ArgumentList @('--yes','--no-gpu','--no-launch','--no-shortcuts','--no-firewall','--install-dir',$cmdTarget) -WorkingDirectory $env:RUNNER_TEMP -RedirectStandardInput $stdinFile -RedirectStandardOutput $cmdOut -RedirectStandardError $cmdErr -PassThru
+          Wait-Bounded $cmdInstall 45 'fallback cmd install'
           Get-Content $cmdOut -ErrorAction SilentlyContinue | Write-Host
           Get-Content $cmdErr -ErrorAction SilentlyContinue | Write-Host
           if ($cmdInstall.ExitCode -ne 0) { throw "Fallback Install SwarmNet Chat.cmd smoke test failed with exit $($cmdInstall.ExitCode)" }
           if (-not (Test-Path (Join-Path $cmdTarget 'SwarmNetChat.exe'))) { throw 'Fallback cmd install did not install SwarmNetChat.exe' }
           $uninstallCmd = Join-Path $fallback 'Uninstall SwarmNet Chat.cmd'
           Write-Host '::notice::Smoke phase cmd-uninstall'
-          $cmdUninstall = Start-Process -FilePath $uninstallCmd -ArgumentList @('--yes','--install-dir',$cmdTarget) -WorkingDirectory $env:RUNNER_TEMP -RedirectStandardInput $stdinFile -RedirectStandardOutput $cmdOut -RedirectStandardError $cmdErr -Wait -PassThru
+          $cmdUninstall = Start-Process -FilePath $uninstallCmd -ArgumentList @('--yes','--install-dir',$cmdTarget) -WorkingDirectory $env:RUNNER_TEMP -RedirectStandardInput $stdinFile -RedirectStandardOutput $cmdOut -RedirectStandardError $cmdErr -PassThru
+          Wait-Bounded $cmdUninstall 45 'fallback cmd uninstall'
           Get-Content $cmdOut -ErrorAction SilentlyContinue | Write-Host
           Get-Content $cmdErr -ErrorAction SilentlyContinue | Write-Host
           if ($cmdUninstall.ExitCode -ne 0) { throw "Fallback Uninstall SwarmNet Chat.cmd smoke test failed with exit $($cmdUninstall.ExitCode)" }
           if (Test-Path $cmdTarget) { throw 'Fallback cmd uninstall left the app folder behind' }
           $backgroundApp = Join-Path $env:RUNNER_TEMP 'SwarmNetChat-background-test'
           Write-Host '::notice::Smoke phase background-install'
-          $backgroundInstall = Start-Process -FilePath dist\SwarmNetChat.exe -ArgumentList @('--install','--yes','--no-gpu','--no-launch','--no-shortcuts','--no-firewall','--install-dir',$backgroundApp) -Wait -PassThru
+          $backgroundInstall = Start-Process -FilePath dist\SwarmNetChat.exe -ArgumentList @('--install','--yes','--no-gpu','--no-launch','--no-shortcuts','--no-firewall','--install-dir',$backgroundApp) -PassThru
+          Wait-Bounded $backgroundInstall 45 'background install'
           if ($backgroundInstall.ExitCode -ne 0) { throw 'Background test install failed' }
           $env:SWARMNET_CHAT_APP_DIR = $backgroundApp
           $env:SWARMNET_CHAT_DATA = Join-Path $backgroundApp 'data'
@@ -289,6 +315,20 @@ jobs:
           }
           Write-Host "Node agent stayed running without a coordinator (pid $($node.Id))"
           Stop-Process -Id $node.Id -Force
+
+      - name: Smoke diagnostics on failure
+        if: failure()
+        run: |
+          Write-Host '::group::Chat-related processes'
+          Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'SwarmNetChat|swarmnet-mesh|cmd|conhost' } | Select-Object ProcessId,ParentProcessId,Name,CommandLine | Format-Table -AutoSize | Out-String | Write-Host
+          Write-Host '::endgroup::'
+          $logs = @(Get-ChildItem $env:RUNNER_TEMP -Recurse -File -Include *.log,*.out,*.err -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match 'SwarmNetChat' })
+          foreach ($log in $logs) {
+            Write-Host "::group::$($log.FullName)"
+            Get-Content $log.FullName -Tail 80 -ErrorAction SilentlyContinue | Write-Host
+            Write-Host '::endgroup::'
+          }
+          Get-Process SwarmNetChat,swarmnet-mesh -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 
       - name: Build and verify update package
         run: |
@@ -394,7 +434,7 @@ jobs:
 
   publish:
     name: Publish v0.10.3 release
-    needs: windows
+    needs: [test, windows]
     if: >-
       github.ref == 'refs/tags/v0.10.3' ||
       (github.event_name == 'workflow_dispatch' && inputs.publish)
