@@ -237,8 +237,12 @@ jobs:
           if ($result.checks.drawer -ne $true) { throw 'Bundled drawer page check failed' }
           if ($result.checks.repair -ne $true) { throw 'Bundled broken-install repair check failed' }
           Write-Host '::notice::Smoke phase install'
-          $install = Start-Process -FilePath dist\SwarmNetChat.exe -ArgumentList @('--install','--yes','--no-gpu','--no-launch','--no-shortcuts','--no-firewall','--install-dir',$testApp) -PassThru
+          $installOut = Join-Path $env:RUNNER_TEMP 'swarmnetchat-install.out'
+          $installErr = Join-Path $env:RUNNER_TEMP 'swarmnetchat-install.err'
+          $install = Start-Process -FilePath dist\SwarmNetChat.exe -ArgumentList @('--install','--yes','--no-gpu','--no-launch','--no-shortcuts','--no-firewall','--install-dir',$testApp) -RedirectStandardOutput $installOut -RedirectStandardError $installErr -PassThru
           Wait-Bounded $install 45 'install'
+          Get-Content $installOut -ErrorAction SilentlyContinue | Write-Host
+          Get-Content $installErr -ErrorAction SilentlyContinue | Write-Host
           if ($install.ExitCode -ne 0) { throw 'One-file install smoke test failed' }
           foreach ($rel in @('SwarmNetChat.exe','bin\swarmnet-mesh.exe','build-flavor.txt','assets\swarmnet.ico')) {
             if (-not (Test-Path (Join-Path $testApp $rel))) { throw "Installed one-file build missing $rel" }

@@ -741,7 +741,8 @@ class App:
         except Exception:
             pass
         key = (state, version)
-        if state in ("downloading", "ready", "failed") and key not in self._notified_update_states:
+        if state in ("downloading", "ready", "failed") and key not in getattr(self, "_notified_update_states", set()):
+            self._notified_update_states = getattr(self, "_notified_update_states", set())
             self._notified_update_states.add(key)
             try:
                 self.icon.notify(labels[state], "SwarmNet Chat update")

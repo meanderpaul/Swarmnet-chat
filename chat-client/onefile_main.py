@@ -414,14 +414,21 @@ def stop_owned_processes(locations: list[Path]) -> dict:
     script = (
         "Get-CimInstance Win32_Process | Where-Object { "
         "$_.Name -in @('SwarmNetChat.exe','swarmnet-mesh.exe','pythonw.exe','python.exe') -and "
-        f"({root_checks}) }} | ForEach-Object {{ $_.ProcessId }}"
+        f"({root_checks}) }} | ForEach-Object {{ \"$($_.ProcessId)|$($_.ParentProcessId)|$($_.ExecutablePath)\" }}"
     )
+    current_exe = str(_resolved(sys.executable)).lower() if FROZEN else ""
     for line in _powershell_text(script).splitlines():
+        parts = line.strip().split("|", 2)
         try:
-            pid = int(line.strip())
-        except ValueError:
+            pid = int(parts[0])
+        except (ValueError, IndexError):
             continue
-        if pid != current:
+        exe_path = parts[2].strip().lower() if len(parts) > 2 else ""
+        # PyInstaller one-file runs a bootloader parent with the same exe
+        # path as this process. Never taskkill that parent tree, or repair
+        # kills the installer itself. The quit port above stops an old
+        # same-path tray cleanly; a different-path old build is killed here.
+        if pid != current and exe_path != current_exe:
             pids.add(pid)
     for pid in sorted(pids):
         try:
