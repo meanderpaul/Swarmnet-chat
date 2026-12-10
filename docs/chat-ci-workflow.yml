@@ -23,6 +23,8 @@ concurrency:
 env:
   CHAT_VERSION: '0.10.0'
   RELEASE_TAG: 'v0.10.0'
+  LIBP2P: 'github.com/libp2p/go-libp2p@v0.52.0'
+  KADDHT: 'github.com/libp2p/go-libp2p-kad-dht@v0.43.1'
 
 jobs:
   test:
@@ -45,7 +47,10 @@ jobs:
         working-directory: swarmnet/mesh
         env:
           CGO_ENABLED: '0'
+          GOFLAGS: '-mod=mod'
         run: |
+          go get "$LIBP2P" "$KADDHT" github.com/multiformats/go-multiaddr@latest
+          go mod tidy
           go vet ./...
           go test -count=1 ./...
           go build -trimpath -o /tmp/swarmnet-mesh .
@@ -110,7 +115,10 @@ jobs:
         working-directory: swarmnet/mesh
         env:
           CGO_ENABLED: '0'
+          GOFLAGS: '-mod=mod'
         run: |
+          go get "$LIBP2P" "$KADDHT" github.com/multiformats/go-multiaddr@latest
+          go mod tidy
           go vet ./...
           go test -count=1 ./...
           go build -trimpath -ldflags '-s -w' -o ..\..\dist\SwarmNetChat\bin\swarmnet-mesh.exe .
