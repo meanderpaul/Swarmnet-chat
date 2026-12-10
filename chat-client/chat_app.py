@@ -235,7 +235,7 @@ class MeshKeeper(threading.Thread):
                 env = dict(isolated_child_env(launch="SwarmNet Chat mesh"), SWARMNET_HOME=str(data_dir()))
                 self.proc = subprocess.Popen(
                     [str(self.exe()), "run", "--api", MESH_API, "--port", str(MESH_PORT), "--name", "chat"],
-                    cwd=str(APP), env=env, stdout=open_log("mesh"), stderr=subprocess.STDOUT,
+                    cwd=str(APP), env=env, stdin=subprocess.DEVNULL, stdout=open_log("mesh"), stderr=subprocess.STDOUT,
                     creationflags=hidden_flags(), startupinfo=hidden_startupinfo())
                 assign_to_job(self.proc)
                 self.started_at = time.time()
@@ -326,7 +326,7 @@ class GpuShare(threading.Thread):
         try:
             self.proc = subprocess.Popen(
                 cmd + ["--coordinator", coordinator, "--mesh-link", "--name", socket.gethostname()],
-                cwd=str(APP), env=env, stdout=open_log("node"), stderr=subprocess.STDOUT,
+                cwd=str(APP), env=env, stdin=subprocess.DEVNULL, stdout=open_log("node"), stderr=subprocess.STDOUT,
                 creationflags=hidden_flags(), startupinfo=hidden_startupinfo())
             assign_to_job(self.proc)
         except Exception as e:

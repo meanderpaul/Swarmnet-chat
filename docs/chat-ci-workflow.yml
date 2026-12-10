@@ -146,7 +146,7 @@ jobs:
           go mod tidy
           go vet ./...
           go test -count=1 ./...
-          go build -trimpath -ldflags '-s -w' -o ..\..\dist\SwarmNetChat\bin\swarmnet-mesh.exe .
+          go build -trimpath -ldflags '-s -w -H=windowsgui' -o ..\..\dist\SwarmNetChat\bin\swarmnet-mesh.exe .
           $version = (& ..\..\dist\SwarmNetChat\bin\swarmnet-mesh.exe version).Trim()
           if ($version -ne '0.5.0') { throw "Unexpected mesh version: $version" }
 
