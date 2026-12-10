@@ -174,7 +174,25 @@ def main(smoke: bool = False) -> int:
                 chatsVisible: chats.length > 0, title: document.title};
             })()
             """
-            page.runJavaScript(script, finish_smoke)
+            # QtWebEngine does not await a Promise returned to
+            # runJavaScript, so store the result on window and poll it.
+            page.runJavaScript(
+                "window.__drawerSmokeResult = null; (" + script + ")"
+                ".then(r => { window.__drawerSmokeResult = r; })"
+                ".catch(e => { window.__drawerSmokeResult = {ok:false, reason:String(e)}; });"
+            )
+            attempts = {"count": 0}
+            def poll_smoke():
+                attempts["count"] += 1
+                def got(result):
+                    if result:
+                        finish_smoke(result)
+                    elif attempts["count"] >= 40:
+                        finish_smoke({"ok": False, "reason": "drawer smoke result timeout"})
+                    else:
+                        QTimer.singleShot(250, poll_smoke)
+                page.runJavaScript("window.__drawerSmokeResult || null", got)
+            QTimer.singleShot(250, poll_smoke)
 
         def on_load_finished(ok: bool):
             log_window(f"local chat page load finished ok={ok} url={view.url().toString()}")
