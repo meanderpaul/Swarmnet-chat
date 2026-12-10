@@ -60,6 +60,7 @@ jobs:
     name: Windows package
     needs: test
     runs-on: windows-latest
+    timeout-minutes: 15
     defaults:
       run:
         shell: pwsh

@@ -16,4 +16,4 @@ echo Download SwarmNetChat.exe from the SwarmNet Chat releases page and run that
 echo https://github.com/meanderpaul/Swarmnet-chat/releases/latest
 :done
 echo.
-pause
+echo %* | findstr /C:"--yes" >nul || pause
