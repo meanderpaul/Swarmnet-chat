@@ -36,7 +36,9 @@ Updates arrive by themselves (see *Updates* below); running `setup-chat.cmd` aga
   Scripts (`.bat`, `.cmd`, `.ps1`, `.js` ...) download as `.txt` so they can't be run by a
   double-click.
 - **A tray icon** with *Open SwarmNet Chat*, *Pause GPU sharing* / *Resume GPU
-  sharing* and *Quit*. Nothing else.
+  sharing*, an always-visible update item (*Check for updates*, *Checking for
+  updates*, *Downloading update*, *Restart to update*, or *Retry update check*),
+  and *Quit*.
 
 ## GPU sharing
 

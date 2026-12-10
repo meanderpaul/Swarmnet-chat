@@ -103,7 +103,7 @@ def parse_manifest(raw: bytes, max_package: int) -> dict:
 class Updater(threading.Thread):
     """state: idle | checking | downloading | ready | failed (see ``view()``)."""
 
-    def __init__(self, app_dir: Path, data_dir: Path, log, current_version: str):
+    def __init__(self, app_dir: Path, data_dir: Path, log, current_version: str, on_state_change=None):
         super().__init__(daemon=True, name="updater")
         self.app, self.dir, self.log = Path(app_dir), Path(data_dir) / "update", log
         self.current = current_version
@@ -111,6 +111,8 @@ class Updater(threading.Thread):
         self.checked_at = 0.0
         self.lock = threading.Lock()
         self.wake = threading.Event()
+        self.on_state_change = on_state_change
+        self._check_lock = threading.Lock()
         from swarmnet_core import updates
         self.updates = updates
         self.frozen = bool(getattr(sys, "frozen", False))
@@ -128,9 +130,25 @@ class Updater(threading.Thread):
 
     def _set(self, state: str, version: str = "", error: str = "") -> None:
         with self.lock:
+            changed = (self.state, self.version, self.error) != (state, version or self.version, error)
             self.state, self.error = state, error
             if version:
                 self.version = version
+        if changed and self.on_state_change is not None:
+            try:
+                self.on_state_change(self.view())
+            except Exception:
+                pass
+
+    def check_now(self) -> bool:
+        """Wake the updater for a manual check. Returns False if a check/download is already running or ready."""
+        if not self.enabled:
+            return False
+        with self.lock:
+            if self.state in ("checking", "downloading", "ready"):
+                return False
+        self.wake.set()
+        return True
 
     # ---- the staged package
     @property
@@ -172,6 +190,15 @@ class Updater(threading.Thread):
     # ---- check and download
     def check(self) -> str:
         """One round: returns the state it ends in."""
+        if not self._check_lock.acquire(blocking=False):
+            return self.view()["state"]
+        try:
+            return self._check_once()
+        finally:
+            self._check_lock.release()
+
+    def _check_once(self) -> str:
+        self.wake.clear()
         if not self.enabled:
             return "idle"
         if self.state == "ready":

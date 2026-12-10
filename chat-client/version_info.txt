@@ -4,12 +4,12 @@ VSVersionInfo(
     StringFileInfo([StringTable('040904B0', [
       StringStruct('CompanyName', 'Wildland'),
       StringStruct('FileDescription', 'Chat with the SwarmNet model'),
-      StringStruct('FileVersion', '0.10.2.0'),
+      StringStruct('FileVersion', '0.10.3.0'),
       StringStruct('InternalName', 'SwarmNetChat'),
       StringStruct('LegalCopyright', 'SwarmNet Chat'),
       StringStruct('OriginalFilename', 'SwarmNetChat.exe'),
       StringStruct('ProductName', 'SwarmNet Chat'),
-      StringStruct('ProductVersion', '0.10.2.0')])]),
+      StringStruct('ProductVersion', '0.10.3.0')])]),
     VarFileInfo([VarStruct('Translation', [1033, 1200])])
   ]
 )

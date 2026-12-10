@@ -585,11 +585,40 @@ class App:
         from chat_update import Updater
         from chat_version import CHAT_VERSION
         from chat_state import ConversationStore
-        self.updater = Updater(APP, data_dir(), log, CHAT_VERSION)
+        self.updater = Updater(APP, data_dir(), log, CHAT_VERSION, on_state_change=self._updater_state_changed)
         self.conversations = ConversationStore(data_dir())
 
     def update_view(self) -> dict:
         return self.updater.view()
+
+    def _updater_state_changed(self, _view: dict) -> None:
+        if self.icon is not None:
+            self.icon.update_menu()
+
+    @staticmethod
+    def update_menu_label(view: dict) -> str:
+        state = view.get("state", "idle")
+        version = view.get("version") or ""
+        if state == "checking":
+            return "Checking for updates"
+        if state == "downloading":
+            return f"Downloading update {version}".strip()
+        if state == "ready":
+            return f"Restart to update to {version}".strip()
+        if state == "failed":
+            return "Retry update check"
+        return "Check for updates"
+
+    def update_menu_action(self, *_):
+        state = self.updater.view().get("state", "idle")
+        if state == "ready":
+            return self.update_restart()
+        if state in ("idle", "failed"):
+            started = self.updater.check_now()
+            if self.icon is not None:
+                self.icon.update_menu()
+            return started
+        return False
 
     def node_view(self) -> dict:
         return self.gpu.status()
@@ -715,8 +744,9 @@ class App:
                 lambda _: "Resume GPU sharing" if load_cfg().get("paused") else "Pause GPU sharing",
                 self.toggle_pause))
         items.append(pystray.MenuItem(
-            lambda _: f"Restart to update to {self.updater.view()['version']}",
-            lambda *_: self.update_restart(), visible=lambda _: self.updater.view()["ready"]))
+            lambda _: self.update_menu_label(self.updater.view()),
+            self.update_menu_action,
+            enabled=lambda _: self.updater.view().get("state") not in ("checking", "downloading")))
         items += [pystray.Menu.SEPARATOR, pystray.MenuItem("Quit SwarmNet Chat", self.quit)]
         self.icon = pystray.Icon("SwarmNetChat", img, "SwarmNet Chat", pystray.Menu(*items))
         self.icon.run()

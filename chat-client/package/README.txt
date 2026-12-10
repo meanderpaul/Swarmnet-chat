@@ -1,17 +1,22 @@
 SwarmNet Chat for Windows
 =========================
 
-1. Unzip this folder anywhere (Downloads is fine).
-2. Double-click "Install SwarmNet Chat".
-3. Read the note about GPU sharing and press Enter. There is no invite code: this PC joins SwarmNet automatically.
+Primary install: download SwarmNetChat.exe from the releases page and run it.
+That one file is the whole download. There is no unzip step.
 
-SwarmNet Chat installs into %LOCALAPPDATA%\SwarmNetChat, adds itself to the Start menu
-and desktop, and starts quietly when you log in. After installing, this unzipped folder
-can be deleted.
+This zip is only a fallback. If you use it, unzip the folder anywhere
+(Downloads is fine), then double-click "Install SwarmNet Chat". The installer
+uses SwarmNetChat.exe in this folder. There is no invite code: this PC joins
+SwarmNet automatically.
 
-Everything needed is included: its own Python, and the mesh program that carries chat
-over the internet. On a PC with an NVIDIA graphics card, setup also downloads what GPU
-sharing needs (a few GB, once). On other PCs, SwarmNet Chat only chats.
+SwarmNet Chat installs into %LOCALAPPDATA%\SwarmNetChat, adds itself to the
+Start menu and desktop, and starts quietly when you log in. After installing,
+this unzipped folder can be deleted.
 
-To update: download the newest zip and run "Install SwarmNet Chat" again.
+On a PC with an NVIDIA graphics card, setup may download GPU libraries once
+into the app folder. On other PCs, SwarmNet Chat only chats.
+
+To update: use Check for updates or Restart to update in the tray menu, or
+download the newest SwarmNetChat.exe and run it again. Running it over an
+existing install keeps data and conversations.
 To remove: run "Uninstall SwarmNet Chat".

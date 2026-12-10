@@ -6,7 +6,7 @@ SwarmNet Chat is the light, user-facing Windows app for chatting with a SwarmNet
 
 This repository is now the public source home for the Chat window, its installer, and its updater. The baseline imported here is **SwarmNet Chat 0.9.48**, the last shared-core Chat release. That version number followed the Desktop/Core version count, not a separate Chat-only history.
 
-Chat releases use their own version track. **Chat 0.10.2** is compatible with Desktop/Core 0.9.49 or newer. There is one open SwarmNet swarm and no invite code: a fresh PC joins automatically, and an old `swarm.json` only contributes relay/bootstrap addresses. Included Chat 0.10 updates, each fully implemented:
+Chat releases use their own version track. **Chat 0.10.3** is compatible with Desktop/Core 0.9.49 or newer. There is one open SwarmNet swarm and no invite code: a fresh PC joins automatically, and an old `swarm.json` only contributes relay/bootstrap addresses. Included Chat 0.10 updates, each fully implemented:
 
 1. Native SwarmNet Chat window with its own icon and app identity, with no Edge, browser fallback, or WebView2.
 2. Saved local conversations with jump, search, rename, context-use warning, split recommendation, and editable summary seed.
@@ -17,7 +17,7 @@ Chat releases use their own version track. **Chat 0.10.2** is compatible with De
 
 Coin, staking, voting, and voice companion are deferred from Chat 0.10, not stubbed.
 
-Chat 0.10.2 is a one-file Windows download: run SwarmNetChat.exe, with no unzip step. It also aligns the shared runtime with current Desktop/Core: open-swarm mesh membership, low-communication pipeline-group training assignments with int8 wire and 1F1B scheduling, and per-stage adapter shards for split serving. Desktop dashboard, coordinator, and panel code remain excluded.
+Chat 0.10.3 is a one-file Windows download: run SwarmNetChat.exe, with no unzip step. It also aligns the shared runtime with current Desktop/Core: open-swarm mesh membership, low-communication pipeline-group training assignments with int8 wire and 1F1B scheduling, and per-stage adapter shards for split serving. Desktop dashboard, coordinator, and panel code remain excluded.
 
 ## Layout
 

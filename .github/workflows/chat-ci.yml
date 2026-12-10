@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish the v0.10.2 GitHub Release after CI passes
+        description: Publish the v0.10.3 GitHub Release after CI passes
         required: false
         default: false
         type: boolean
@@ -21,8 +21,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  CHAT_VERSION: '0.10.2'
-  RELEASE_TAG: 'v0.10.2'
+  CHAT_VERSION: '0.10.3'
+  RELEASE_TAG: 'v0.10.3'
   LIBP2P: 'github.com/libp2p/go-libp2p@v0.52.0'
   KADDHT: 'github.com/libp2p/go-libp2p-kad-dht@v0.43.1'
 
@@ -137,9 +137,11 @@ jobs:
           python -m PyInstaller --clean --noconfirm chat-client\SwarmNetChat.spec
           if (-not (Test-Path dist\SwarmNetChat.exe)) { throw 'One-file SwarmNetChat.exe did not build' }
           $fileVersion = (Get-Item dist\SwarmNetChat.exe).VersionInfo.FileVersion
-          if ($fileVersion -ne '0.10.2.0') { throw "Unexpected SwarmNetChat.exe version: $fileVersion" }
+          if ($fileVersion -ne '0.10.3.0') { throw "Unexpected SwarmNetChat.exe version: $fileVersion" }
           $size = (Get-Item dist\SwarmNetChat.exe).Length
           Write-Host "One-file SwarmNetChat.exe: $size bytes"
+          Copy-Item dist\SwarmNetChat.exe dist\SwarmNetChat\SwarmNetChat.exe -Force
+          if (-not (Test-Path dist\SwarmNetChat\SwarmNetChat.exe)) { throw 'Fallback package is missing SwarmNetChat.exe' }
 
       - name: Smoke-test one-file executable
         run: |
@@ -153,7 +155,7 @@ jobs:
           if ($self.ExitCode -ne 0) { throw 'One-file self-test failed' }
           $result = $out | ConvertFrom-Json
           if (-not $result.ok) { throw 'One-file self-test reported not ok' }
-          if ($result.checks.version -ne '0.10.2') { throw 'One-file self-test version mismatch' }
+          if ($result.checks.version -ne '0.10.3') { throw 'One-file self-test version mismatch' }
           if ($result.checks.mesh_version -ne '0.5.0') { throw 'One-file embedded mesh version mismatch' }
           $install = Start-Process -FilePath dist\SwarmNetChat.exe -ArgumentList @('--install','--yes','--no-gpu','--no-launch','--no-shortcuts','--no-firewall','--install-dir',$testApp) -Wait -PassThru
           if ($install.ExitCode -ne 0) { throw 'One-file install smoke test failed' }
@@ -163,6 +165,29 @@ jobs:
           $installedFiles = @(Get-ChildItem $testApp -Recurse -File)
           Write-Host "Installed one-file side files: $($installedFiles.Count)"
           if ($installedFiles.Count -gt 30) { throw 'One-file install extracted too many visible files' }
+          $migrationApp = Join-Path $env:RUNNER_TEMP 'SwarmNetChat-migration-test'
+          New-Item -ItemType Directory -Force (Join-Path $migrationApp 'data'), (Join-Path $migrationApp 'python') | Out-Null
+          Set-Content -Path (Join-Path $migrationApp 'data\chat.json') -Value '{"gpu_share":false,"paused":true}' -Encoding ascii
+          Set-Content -Path (Join-Path $migrationApp 'data\conversations.json') -Value '[{"id":"keep-me","title":"Keep me","messages":[]}]' -Encoding ascii
+          Set-Content -Path (Join-Path $migrationApp 'python\python.exe') -Value 'old bundled python marker' -Encoding ascii
+          Set-Content -Path (Join-Path $migrationApp 'chat_app.py') -Value '# 0.10.1 style install' -Encoding ascii
+          $migration = Start-Process -FilePath dist\SwarmNetChat.exe -ArgumentList @('--install','--yes','--no-gpu','--no-launch','--no-shortcuts','--no-firewall','--install-dir',$migrationApp) -Wait -PassThru
+          if ($migration.ExitCode -ne 0) { throw 'Migration install smoke test failed' }
+          if ((Get-Content (Join-Path $migrationApp 'data\conversations.json') -Raw) -notmatch 'keep-me') { throw 'Migration lost conversations' }
+          if ((Get-Content (Join-Path $migrationApp 'data\chat.json') -Raw) -notmatch 'paused') { throw 'Migration lost chat settings' }
+          $fallback = Join-Path $env:RUNNER_TEMP 'SwarmNetChat-fallback-test'
+          Copy-Item dist\SwarmNetChat $fallback -Recurse -Force
+          $cmdTarget = Join-Path $env:RUNNER_TEMP 'SwarmNetChat-cmd-install-test'
+          $stdinFile = Join-Path $env:RUNNER_TEMP 'swarmnetchat-cmd-stdin.txt'
+          Set-Content -Path $stdinFile -Value '' -Encoding ascii
+          $installCmd = Join-Path $fallback 'Install SwarmNet Chat.cmd'
+          $cmdInstall = Start-Process -FilePath cmd.exe -ArgumentList @('/c', "`"$installCmd`" --yes --no-gpu --no-launch --no-shortcuts --no-firewall --install-dir `"$cmdTarget`"") -WorkingDirectory $env:RUNNER_TEMP -RedirectStandardInput $stdinFile -Wait -PassThru
+          if ($cmdInstall.ExitCode -ne 0) { throw 'Fallback Install SwarmNet Chat.cmd smoke test failed' }
+          if (-not (Test-Path (Join-Path $cmdTarget 'SwarmNetChat.exe'))) { throw 'Fallback cmd install did not install SwarmNetChat.exe' }
+          $uninstallCmd = Join-Path $fallback 'Uninstall SwarmNet Chat.cmd'
+          $cmdUninstall = Start-Process -FilePath cmd.exe -ArgumentList @('/c', "`"$uninstallCmd`" --yes --install-dir `"$cmdTarget`"") -WorkingDirectory $env:RUNNER_TEMP -RedirectStandardInput $stdinFile -Wait -PassThru
+          if ($cmdUninstall.ExitCode -ne 0) { throw 'Fallback Uninstall SwarmNet Chat.cmd smoke test failed' }
+          if (Test-Path $cmdTarget) { throw 'Fallback cmd uninstall left the app folder behind' }
           $ready = Join-Path $testApp 'data\logs\window-ready.json'
           Remove-Item $ready -Force -ErrorAction SilentlyContinue
           $env:SWARMNET_CHAT_APP_DIR = $testApp
@@ -199,8 +224,8 @@ jobs:
           import zipfile
           from pathlib import Path
           manifest = json.loads(Path('dist-update/update.json').read_text())
-          assert manifest['version'] == '0.10.2', manifest
-          assert manifest['file'] == 'SwarmNetChat-update-0.10.2.zip', manifest
+          assert manifest['version'] == '0.10.3', manifest
+          assert manifest['file'] == 'SwarmNetChat-update-0.10.3.zip', manifest
           assert manifest['exe_file'] == 'SwarmNetChat.exe', manifest
           assert manifest['exe_size'] > 1000000, manifest
           with zipfile.ZipFile(Path('dist-update') / manifest['file']) as z:
@@ -247,6 +272,10 @@ jobs:
           import zipfile
           names = set(zipfile.ZipFile('SwarmNetChat-windows.zip').namelist())
           required = {
+              'SwarmNetChat/SwarmNetChat.exe',
+              'SwarmNetChat/Install SwarmNet Chat.cmd',
+              'SwarmNetChat/Uninstall SwarmNet Chat.cmd',
+              'SwarmNetChat/README.txt',
               'SwarmNetChat/bin/swarmnet-mesh.exe',
               'SwarmNetChat/chat_window.py',
               'SwarmNetChat/onefile_main.py',
@@ -262,6 +291,17 @@ jobs:
           present = forbidden & names
           assert not present, f'Desktop-only files in fallback package: {sorted(present)}'
           assert not any('/python/' in n for n in names), 'fallback zip still bundles full Python'
+          with zipfile.ZipFile('SwarmNetChat-windows.zip') as z:
+              install_cmd = z.read('SwarmNetChat/Install SwarmNet Chat.cmd').decode()
+              uninstall_cmd = z.read('SwarmNetChat/Uninstall SwarmNet Chat.cmd').decode()
+              readme = z.read('SwarmNetChat/README.txt').decode()
+          assert 'SwarmNetChat.exe" --install' in install_cmd
+          assert 'SwarmNetChat.exe" --uninstall' in uninstall_cmd
+          for cmd in (install_cmd, uninstall_cmd):
+              assert 'if exist "%HERE%python\\python.exe" if exist "%HERE%chat_installer.py"' in cmd
+              assert cmd.index('SwarmNetChat.exe') < cmd.index('python\\python.exe')
+          assert 'Primary install: download SwarmNetChat.exe' in readme
+          assert 'This zip is only a fallback' in readme
           print(f'Fallback package ok: {len(names)} entries')
           '@
           $verify | Set-Content verify_windows_zip.py -Encoding utf8
@@ -270,25 +310,25 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: swarmnet-chat-0.10.2
+          name: swarmnet-chat-0.10.3
           path: |
             dist/SwarmNetChat.exe
             SwarmNetChat-windows.zip
-            dist-update/SwarmNetChat-update-0.10.2.zip
+            dist-update/SwarmNetChat-update-0.10.3.zip
             dist-update/update.json
           if-no-files-found: error
 
   publish:
-    name: Publish v0.10.2 release
+    name: Publish v0.10.3 release
     needs: windows
     if: >-
-      github.ref == 'refs/tags/v0.10.2' ||
+      github.ref == 'refs/tags/v0.10.3' ||
       (github.event_name == 'workflow_dispatch' && inputs.publish)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: swarmnet-chat-0.10.2
+          name: swarmnet-chat-0.10.3
           path: release-assets
       - name: Create or update GitHub Release
         env:
@@ -296,9 +336,11 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           cat > release-notes.md <<'EOF'
-          SwarmNet Chat 0.10.2 is now a one-file Windows download. It also keeps the no-invite flow from 0.10.1. It is compatible with Desktop/Core 0.9.49 or newer.
+          SwarmNet Chat 0.10.3 fixes the 0.10.2 fallback zip installer and the tray update menu. It keeps the one-file Windows download and no-invite flow. It is compatible with Desktop/Core 0.9.49 or newer.
 
           There is one open SwarmNet swarm and no invite code. A fresh PC joins automatically. An old swarm.json only contributes relay/bootstrap addresses; its old private key is ignored, so nobody is trapped in a side swarm. Anyone running SwarmNet can join the one swarm.
+
+          Fixes in 0.10.3: the fallback zip now contains SwarmNetChat.exe, and Install/Uninstall SwarmNet Chat use that executable instead of pointing at a missing bundled Python folder. The tray menu always shows the update state, with Check for updates, Checking for updates, Downloading update, Restart to update, or Retry update check, and refreshes when the updater state changes.
 
           Included updates, each fully implemented:
 
@@ -314,17 +356,17 @@ jobs:
 
           Coin, staking, voting, and voice companion are deferred from Chat 0.10, not stubbed.
 
-          Install: download **SwarmNetChat.exe** and run it. That is the whole download: no unzip step and no 17,000-file Python folder. It installs for the current Windows user, joins SwarmNet automatically with no invite code, and includes the native window, Python runtime, tray libraries, and mesh program inside the one file. On an NVIDIA PC, first install may download GPU libraries once into the app folder. Existing 0.10.1 installs can keep using the checked source update package in this release, or run SwarmNetChat.exe once to migrate to the one-file build while keeping data and conversations. SwarmNetChat-windows.zip remains only as a fallback.
+          Install: download **SwarmNetChat.exe** and run it. That is the whole download: no unzip step and no 17,000-file Python folder. It installs for the current Windows user, joins SwarmNet automatically with no invite code, and includes the native window, Python runtime, tray libraries, and mesh program inside the one file. On an NVIDIA PC, first install may download GPU libraries once into the app folder. Existing 0.10.1 or 0.10.2 installs can keep using the checked source update package in this release, or run SwarmNetChat.exe once to migrate to the one-file build while keeping data and conversations. SwarmNetChat-windows.zip remains only as a fallback, and its Install SwarmNet Chat command now runs the included SwarmNetChat.exe.
           EOF
           find release-assets -type f -print
           exe=$(find release-assets -name SwarmNetChat.exe -print -quit)
           windows_zip=$(find release-assets -name SwarmNetChat-windows.zip -print -quit)
-          update_zip=$(find release-assets -name SwarmNetChat-update-0.10.2.zip -print -quit)
+          update_zip=$(find release-assets -name SwarmNetChat-update-0.10.3.zip -print -quit)
           update_json=$(find release-assets -name update.json -print -quit)
           test -n "$exe" && test -n "$windows_zip" && test -n "$update_zip" && test -n "$update_json"
           if gh release view "$RELEASE_TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
             gh release edit "$RELEASE_TAG" --repo "$GH_REPO" \
-              --title 'SwarmNet Chat 0.10.2' \
+              --title 'SwarmNet Chat 0.10.3' \
               --notes-file release-notes.md \
               --latest
             gh release upload "$RELEASE_TAG" --repo "$GH_REPO" --clobber \
@@ -335,7 +377,7 @@ jobs:
           else
             gh release create "$RELEASE_TAG" --repo "$GH_REPO" \
               --target "$GITHUB_SHA" \
-              --title 'SwarmNet Chat 0.10.2' \
+              --title 'SwarmNet Chat 0.10.3' \
               --notes-file release-notes.md \
               --latest \
               "$exe" \
