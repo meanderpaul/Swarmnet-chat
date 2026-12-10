@@ -10,8 +10,9 @@ the people running SwarmNet. This app is for everyone else.
 
 ## Install
 
-1. Get the whole repo and keep `chat-client` next to `swarmnet`.
-2. Double-click **`setup-chat.cmd`**.
+Most users should download the single **SwarmNetChat.exe** from Releases and run it.
+There is no unzip step. From source, get the whole repo, keep `chat-client` next to
+`swarmnet`, and double-click **`setup-chat.cmd`**.
 3. Read the note about GPU sharing, then press Enter. There is no invite code: this PC joins the one SwarmNet swarm automatically.
 
 It installs for the current user in `%LOCALAPPDATA%\SwarmNetChat`, adds **SwarmNet
@@ -56,8 +57,10 @@ Updates arrive by themselves (see *Updates* below); running `setup-chat.cmd` aga
   there, and checks its SHA-256, its size, and that it holds only source and asset files (no programs,
   no paths outside the app folder). Then the chat window shows "SwarmNet Chat x.y.z is ready" with
   **Restart now**, and the tray icon has the same item. Nothing is installed or restarted until
-  that is chosen. CI builds the package and the manifest (`make_update.py`) with each release; a new
-  `SwarmNetChat.exe`, mesh program or bundled Python still needs the full zip.
+  that is chosen. CI builds the one-file executable, the source update package for older
+  installs, and the manifest (`make_update.py`) with each release. One-file installs update
+  by downloading and verifying the new SwarmNetChat.exe; older zip installs keep using the
+  checked source package or can run the exe once to migrate.
 - **Labelled on the dashboard.** These PCs appear there with the owner
   `swarmnet-chat`.
 

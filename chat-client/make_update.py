@@ -17,7 +17,7 @@ LEFT_OUT = {"python", "bin", "data", "__pycache__"}
 FULL_ONLY = {"swarmnet_core/dashboard.html", "swarmnet_core/coordinator.py", "swarmnet_core/panel.py"}
 
 
-def build(chat_dir: Path, out_dir: Path) -> dict:
+def build(chat_dir: Path, out_dir: Path, exe_path: Path | None = None) -> dict:
     sys.path.insert(0, str(chat_dir))
     from swarmnet_core import updates
     files = []
@@ -41,11 +41,19 @@ def build(chat_dir: Path, out_dir: Path) -> dict:
     (out_dir / name).write_bytes(data)
     manifest = {"version": version, "file": name, "sha256": hashlib.sha256(data).hexdigest(),
                 "size": len(data), "hash": code_hash}
+    if exe_path is not None:
+        exe_data = Path(exe_path).read_bytes()
+        if exe_data[:2] != b"MZ":
+            raise ValueError("one-file update is not a Windows executable")
+        manifest.update({"exe_file": "SwarmNetChat.exe",
+                         "exe_sha256": hashlib.sha256(exe_data).hexdigest(),
+                         "exe_size": len(exe_data)})
     (out_dir / "update.json").write_text(json.dumps(manifest, indent=1))
     return manifest
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
+    if len(sys.argv) not in (3, 4):
         sys.exit(__doc__)
-    print(json.dumps(build(Path(sys.argv[1]), Path(sys.argv[2])), indent=1))
+    print(json.dumps(build(Path(sys.argv[1]), Path(sys.argv[2]),
+                           Path(sys.argv[3]) if len(sys.argv) == 4 else None), indent=1))

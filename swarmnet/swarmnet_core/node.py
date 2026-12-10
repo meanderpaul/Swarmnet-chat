@@ -201,7 +201,8 @@ class Node:
         module = ("swarmnet_core.trainer.sim_trainer" if self.simulate
                   else "swarmnet_core.trainer.lowcomm_trainer" if assignment.get("mode") == "lowcomm"
                   else "swarmnet_core.trainer.stage_trainer")
-        cmd = [sys.executable, "-u", "-m", module,
+        cmd = ([sys.executable, "--run-module", module] if getattr(sys, "frozen", False)
+               else [sys.executable, "-u", "-m", module]) + [
                "--assignment", str(self.paths["assignment"]),
                "--status-file", str(self.paths["status"]),
                "--throttle-file", str(self.paths["throttle"]),
@@ -221,7 +222,7 @@ class Node:
             kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
         else:
             kwargs["start_new_session"] = True
-        root = Path(__file__).resolve().parent.parent
+        root = Path(os.environ.get("SWARMNET_CHAT_APP_DIR") or Path(__file__).resolve().parent.parent)
         try:
             r = self.monitor.read()
             self.baseline_used_mb = r.used_mb if r else None

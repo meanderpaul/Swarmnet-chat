@@ -29,7 +29,9 @@ import threading
 import time
 from pathlib import Path
 
-APP = Path(__file__).resolve().parent
+FROZEN = bool(getattr(sys, "frozen", False))
+APP = Path(os.environ.get("SWARMNET_CHAT_APP_DIR") or (Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent))
+RESOURCE = Path(getattr(sys, "_MEIPASS", APP))
 WIN = sys.platform == "win32"
 PORTAL_PORT = 8481
 MESH_API = "127.0.0.1:8482"
@@ -42,10 +44,16 @@ LOG_MAX = 5 << 20
 
 # Installed layout: everything is next to this file. Running from the repo: the shared
 # SwarmNet code is in ../swarmnet.
-for p in (APP, APP.parent / "swarmnet"):
+for p in (RESOURCE, APP, APP.parent / "swarmnet"):
     if (p / "swarmnet_core").is_dir() and str(p) not in sys.path:
         sys.path.insert(0, str(p))
-CODE_ROOT = next((p for p in (APP, APP.parent / "swarmnet") if (p / "swarmnet_core").is_dir()), APP)
+CODE_ROOT = next((p for p in (RESOURCE, APP, APP.parent / "swarmnet") if (p / "swarmnet_core").is_dir()), APP)
+# GPU libraries live outside the one-file executable: fresh installs use gpu-libs,
+# migrated installs may already have them in the old bundled Python or venv.
+for _gpu_lib in (APP / "gpu-libs", APP / "python" / "Lib" / "site-packages",
+                 APP / ".venv" / "Lib" / "site-packages"):
+    if _gpu_lib.is_dir() and str(_gpu_lib) not in sys.path:
+        sys.path.append(str(_gpu_lib))
 
 
 def data_dir() -> Path:
@@ -90,6 +98,8 @@ def save_cfg(cfg: dict) -> None:
 def console_python() -> str:
     """Children run with python.exe (hidden), not pythonw, so their output reaches the logs."""
     py = sys.executable
+    if FROZEN:
+        return py
     if py.lower().endswith("pythonw.exe"):
         py = py[: -len("pythonw.exe")] + "python.exe"
     return py
@@ -232,10 +242,16 @@ class GpuShare(threading.Thread):
                    SWARMNET_NO_CODE_UPDATES="1", PYTHONUNBUFFERED="1",
                    SWARMNET_PRESENCE_ONLY="1" if self.node_presence_only else "0",
                    SWARMNET_MESH_API="http://" + MESH_API, SWARMNET_MESH_EXTERNAL="1")
+        env["SWARMNET_CHAT_APP_DIR"] = str(APP)
+        gpu_paths = [str(p) for p in (APP / "gpu-libs", APP / "python" / "Lib" / "site-packages",
+                                      APP / ".venv" / "Lib" / "site-packages") if p.is_dir()]
+        if gpu_paths:
+            env["PYTHONPATH"] = os.pathsep.join(gpu_paths + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
+        cmd = ([sys.executable, "--node"] if FROZEN else
+               [console_python(), "-u", str(CODE_ROOT / "swarmnet.py"), "node"])
         self.proc = subprocess.Popen(
-            [console_python(), "-u", str(CODE_ROOT / "swarmnet.py"), "node",
-             "--coordinator", coordinator, "--mesh-link", "--name", socket.gethostname()],
-            cwd=str(CODE_ROOT), env=env, stdout=open_log("node"), stderr=subprocess.STDOUT,
+            cmd + ["--coordinator", coordinator, "--mesh-link", "--name", socket.gethostname()],
+            cwd=str(APP), env=env, stdout=open_log("node"), stderr=subprocess.STDOUT,
             creationflags=hidden_flags())
         self.state = "connecting"
         self.reason = "chat-only node" if self.node_presence_only else "GPU sharing node"
@@ -346,7 +362,7 @@ def start_portal(app_get: dict | None = None, app_post: dict | None = None) -> N
     from swarmnet_core.portal import Portal, PortalConfig, make_handler
     cfg = PortalConfig(mesh_api="http://" + MESH_API, model="swarmnet",
                        local_api_token_file=data_dir() / "mesh" / "api_token",
-                       page_html=(APP / "chat_page.html").read_text(encoding="utf-8"),
+                       page_html=((RESOURCE / "chat_page.html") if (RESOURCE / "chat_page.html").exists() else APP / "chat_page.html").read_text(encoding="utf-8"),
                        app_get=app_get, app_post=app_post)
     server = ThreadingHTTPServer(("127.0.0.1", PORTAL_PORT), make_handler(Portal(cfg)))
     threading.Thread(target=server.serve_forever, daemon=True, name="portal").start()
@@ -355,7 +371,8 @@ def start_portal(app_get: dict | None = None, app_post: dict | None = None) -> N
 
 def open_window() -> None:
     """Open the native SwarmNet Chat window. No Edge, browser fallback, or WebView2."""
-    subprocess.Popen([console_python(), str(APP / "chat_window.py")], cwd=str(APP),
+    cmd = [sys.executable, "--window"] if FROZEN else [console_python(), str(APP / "chat_window.py")]
+    subprocess.Popen(cmd, cwd=str(APP), env=dict(os.environ, SWARMNET_CHAT_APP_DIR=str(APP)),
                      creationflags=hidden_flags())
 
 
@@ -524,7 +541,7 @@ class App:
             log("no tray library; running without a tray icon")
             while True:
                 time.sleep(3600)
-        img = Image.open(CODE_ROOT / "assets" / "swarmnet.png")
+        img = Image.open((RESOURCE / "assets" / "swarmnet.png") if (RESOURCE / "assets" / "swarmnet.png").exists() else CODE_ROOT / "assets" / "swarmnet.png")
         cfg = load_cfg()
         items = [pystray.MenuItem("Open SwarmNet Chat", lambda *_: open_window(), default=True)]
         if cfg.get("gpu_share"):

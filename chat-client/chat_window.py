@@ -10,7 +10,9 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 BASE = "http://127.0.0.1:8481"
-APP = Path(__file__).resolve().parent
+import os, sys
+APP = Path(os.environ.get("SWARMNET_CHAT_APP_DIR") or (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent))
+RESOURCE = Path(getattr(sys, "_MEIPASS", APP))
 
 def api(path, body=None):
     data = json.dumps(body).encode() if body is not None else None
@@ -21,11 +23,11 @@ def api(path, body=None):
 class Window(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("SwarmNet Chat 0.10.1")
+        self.title("SwarmNet Chat 0.10.2")
         self.geometry("1080x760"); self.minsize(820, 560)
         self.configure(bg="#141B2D")
         try:
-            icon = APP / "assets" / "swarmnet.ico"
+            icon = (RESOURCE / "assets" / "swarmnet.ico") if (RESOURCE / "assets" / "swarmnet.ico").exists() else APP / "assets" / "swarmnet.ico"
             if icon.exists(): self.iconbitmap(str(icon))
         except tk.TclError: pass
         self.current = None; self.messages = []; self.busy = False; self.attachments = []
@@ -38,7 +40,7 @@ class Window(tk.Tk):
         root = ttk.Frame(self); root.pack(fill="both", expand=True)
         side = ttk.Frame(root, width=270); side.pack(side="left", fill="y", padx=10, pady=10); side.pack_propagate(False)
         ttk.Label(side, text="SwarmNet Chat", font=("Segoe UI", 16, "bold")).pack(anchor="w")
-        self.version = ttk.Label(side, text="Chat 0.10.1"); self.version.pack(anchor="w", pady=(0,10))
+        self.version = ttk.Label(side, text="Chat 0.10.2"); self.version.pack(anchor="w", pady=(0,10))
         self.search = ttk.Entry(side); self.search.pack(fill="x"); self.search.bind("<KeyRelease>", lambda _e: self.refresh_conversations())
         self.listbox = tk.Listbox(side, bg="#1E2740", fg="#DCE3F2", selectbackground="#2B3656", borderwidth=0, highlightthickness=0)
         self.listbox.pack(fill="both", expand=True, pady=8); self.listbox.bind("<<ListboxSelect>>", self._select)
@@ -65,7 +67,7 @@ class Window(tk.Tk):
             self.after(0, lambda: self._show_state(state))
         threading.Thread(target=work, daemon=True).start()
     def _show_state(self, s):
-        self.version.config(text=f"Chat {s.get('chat_version','0.10.1')} · {s.get('compatibility','')}")
+        self.version.config(text=f"Chat {s.get('chat_version','0.10.2')} · {s.get('compatibility','')}")
         self.node.config(text=s.get("node", {}).get("text", "Node: unknown"))
         r = s.get("rollout", {})
         self.notice.config(text=(f"Rollout: {r.get('kind','')} {r.get('version','')}\n{r.get('changes','')}\n{r.get('slowdown','')}" if r.get("available") else r.get("text", "")))

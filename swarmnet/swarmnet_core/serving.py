@@ -28,7 +28,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(os.environ.get("SWARMNET_CHAT_APP_DIR") or (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent.parent))
 WIN = sys.platform == "win32"
 SERVE_PORT = 11435
 MESH_API = "http://127.0.0.1:8472"
@@ -344,11 +344,14 @@ class Serving:
             self.log(f"couldn't save the model's instructions: {e}")
 
     def _split_cmd(self, spec_file: Path, status_file: Path) -> list[str]:
-        return [sys.executable, "-u", "-m", "swarmnet_core.inference_pipeline",
-                "--spec", str(spec_file), "--status", str(status_file)]
+        base = ([sys.executable, "--run-module", "swarmnet_core.inference_pipeline"]
+                if getattr(sys, "frozen", False)
+                else [sys.executable, "-u", "-m", "swarmnet_core.inference_pipeline"])
+        return base + ["--spec", str(spec_file), "--status", str(status_file)]
 
     def _model_cmd(self, model: str, adapter: str) -> list[str]:
-        cmd = [sys.executable, "-u", str(ROOT / "swarmnet.py"), "serve-model", "--model", model,
+        cmd = ([sys.executable, "--serve-model"] if getattr(sys, "frozen", False)
+               else [sys.executable, "-u", str(ROOT / "swarmnet.py"), "serve-model"]) + ["--model", model,
                "--served-name", "swarmnet", "--port", str(SERVE_PORT), "--preload",
                "--system-prompt-file", str(self.prompt_file)]
         return cmd + (["--adapter", adapter] if adapter else [])

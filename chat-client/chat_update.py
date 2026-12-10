@@ -38,6 +38,7 @@ CHECK_EVERY = 6 * 3600
 FIRST_CHECK_AFTER = 120
 RETRY_AFTER = 1800
 MAX_MANIFEST = 16 * 1024
+MAX_EXE = 250 * 2**20
 VERSION_RE = re.compile(r"^\d+(\.\d+){1,3}$")
 FILE_RE = re.compile(r"^SwarmNetChat-update-\d+(\.\d+){1,3}\.zip$")
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -84,7 +85,19 @@ def parse_manifest(raw: bytes, max_package: int) -> dict:
         raise ValueError("bad checksum in manifest")
     if not (isinstance(size, int) and 0 < size <= max_package):
         raise ValueError("bad size in manifest")
-    return {"version": version, "file": file, "sha256": sha, "size": size}
+    out = {"version": version, "file": file, "sha256": sha, "size": size}
+    # One-file builds use these extra fields. Older zip installs ignore them and
+    # keep using the source update package above, so nobody is trapped.
+    if any(k in m for k in ("exe_file", "exe_sha256", "exe_size")):
+        exe_file, exe_sha, exe_size = m.get("exe_file"), m.get("exe_sha256"), m.get("exe_size")
+        if exe_file != "SwarmNetChat.exe":
+            raise ValueError("bad exe file name in manifest")
+        if not (isinstance(exe_sha, str) and SHA_RE.match(exe_sha)):
+            raise ValueError("bad exe checksum in manifest")
+        if not (isinstance(exe_size, int) and 0 < exe_size <= MAX_EXE):
+            raise ValueError("bad exe size in manifest")
+        out.update({"exe_file": exe_file, "exe_sha256": exe_sha, "exe_size": exe_size})
+    return out
 
 
 class Updater(threading.Thread):
@@ -100,9 +113,11 @@ class Updater(threading.Thread):
         self.wake = threading.Event()
         from swarmnet_core import updates
         self.updates = updates
-        self.enabled = ((self.app / "swarmnet_core").is_dir() and (self.app / "chat_app.py").exists()
-                        and self.updates.flavor_of_root(self.app) == self.updates.CHAT_FLAVOR
-                        and self.app.name.lower() != "swarmnet")
+        self.frozen = bool(getattr(sys, "frozen", False))
+        self.enabled = (self.updates.flavor_of_root(self.app) == self.updates.CHAT_FLAVOR
+                        and self.app.name.lower() != "swarmnet"
+                        and (self.frozen or ((self.app / "swarmnet_core").is_dir()
+                                             and (self.app / "chat_app.py").exists())))
         self._forget_stale()
 
     # ---- what the page and the tray show
@@ -120,7 +135,7 @@ class Updater(threading.Thread):
     # ---- the staged package
     @property
     def pkg(self) -> Path:
-        return self.dir / "pending.zip"
+        return self.dir / ("pending.exe" if self.frozen else "pending.zip")
 
     @property
     def meta(self) -> Path:
@@ -146,7 +161,11 @@ class Updater(threading.Thread):
         """Re-check what is on disk against what it was checked against: nothing changed it since."""
         try:
             data = self.pkg.read_bytes()
-            return hashlib.sha256(data).hexdigest() == info["sha256"] and self.updates.inspect_package(data, expected_flavor=self.updates.CHAT_FLAVOR)[1] == info["version"]
+            if hashlib.sha256(data).hexdigest() != info["sha256"]:
+                return False
+            if self.frozen:
+                return data[:2] == b"MZ"
+            return self.updates.inspect_package(data, expected_flavor=self.updates.CHAT_FLAVOR)[1] == info["version"]
         except (OSError, ValueError, KeyError):
             return False
 
@@ -165,17 +184,26 @@ class Updater(threading.Thread):
                 self._set("idle")
                 return "idle"
             self._set("downloading", m["version"])
-            data = fetch(ASSET_URL.format(version=m["version"], file=m["file"]), self.updates.MAX_PACKAGE)
-            if len(data) != m["size"] or hashlib.sha256(data).hexdigest() != m["sha256"]:
-                raise ValueError("the downloaded update doesn't match its checksum")
-            _hash, version = self.updates.inspect_package(data, expected_flavor=self.updates.CHAT_FLAVOR)
-            if version != m["version"]:
-                raise ValueError("the update isn't the version it says")
+            if self.frozen:
+                if "exe_file" not in m:
+                    raise ValueError("the update has no one-file executable")
+                data = fetch(ASSET_URL.format(version=m["version"], file=m["exe_file"]), MAX_EXE)
+                if len(data) != m["exe_size"] or hashlib.sha256(data).hexdigest() != m["exe_sha256"] or data[:2] != b"MZ":
+                    raise ValueError("the downloaded update doesn't match its checksum")
+                version, sha = m["version"], m["exe_sha256"]
+            else:
+                data = fetch(ASSET_URL.format(version=m["version"], file=m["file"]), self.updates.MAX_PACKAGE)
+                if len(data) != m["size"] or hashlib.sha256(data).hexdigest() != m["sha256"]:
+                    raise ValueError("the downloaded update doesn't match its checksum")
+                _hash, version = self.updates.inspect_package(data, expected_flavor=self.updates.CHAT_FLAVOR)
+                if version != m["version"]:
+                    raise ValueError("the update isn't the version it says")
+                sha = m["sha256"]
             self.dir.mkdir(parents=True, exist_ok=True)
             tmp = self.pkg.with_suffix(".part")
             tmp.write_bytes(data)
             tmp.replace(self.pkg)
-            self.meta.write_text(json.dumps({"version": version, "sha256": m["sha256"]}))
+            self.meta.write_text(json.dumps({"version": version, "sha256": sha}))
             self._set("ready", version)
             self.log(f"update {version} downloaded and checked; waiting for the person to restart")
             return "ready"
@@ -199,6 +227,13 @@ class Updater(threading.Thread):
         info = json.loads(self.meta.read_text())
         if not self._staged_ok(info):
             raise ValueError("the downloaded update is missing or changed")
+        if self.frozen:
+            staged = self.app / "SwarmNetChat.update-staged.exe"
+            tmp = staged.with_suffix(".tmp.exe")
+            tmp.write_bytes(self.pkg.read_bytes())
+            tmp.replace(staged)
+            self.log(f"staged one-file update {info['version']}")
+            return {"version": info["version"], "changed": [staged.name]}
         result = self.updates.install_package(self.pkg.read_bytes(), root=self.app,
                                               expected_flavor=self.updates.CHAT_FLAVOR)
         for p in (self.pkg, self.meta):
@@ -207,11 +242,22 @@ class Updater(threading.Thread):
         return result
 
     def restart_command(self) -> list[str]:
+        if self.frozen:
+            staged = self.app / "SwarmNetChat.update-staged.exe"
+            if staged.exists():
+                return [str(staged), "--apply-update", str(self.app / "SwarmNetChat.exe")]
+            return [sys.executable, "--background"]
         return [sys.executable, str(self.app / "chat_app.py"), "--background"]
 
 
 def relaunch_later(cmd: list[str], cwd: Path, delay: float = 4.0) -> None:
     """Start the app again once this process has let go of its single-instance port."""
+    if getattr(sys, "frozen", False):
+        # The staged executable waits, replaces the installed copy, and relaunches it.
+        subprocess.Popen(cmd, cwd=str(cwd), stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
+                         creationflags=0x00000008 | 0x00000200 if sys.platform == "win32" else 0)
+        return
     code = ("import subprocess,sys,time\ntime.sleep(%r)\nsubprocess.Popen(%r, cwd=%r, close_fds=True%s)"
             % (delay, cmd, str(cwd), ", creationflags=0x00000008|0x00000200" if sys.platform == "win32" else ""))
     subprocess.Popen([sys.executable, "-c", code], cwd=str(cwd), stdin=subprocess.DEVNULL,
