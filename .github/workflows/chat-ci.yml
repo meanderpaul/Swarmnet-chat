@@ -180,6 +180,7 @@ jobs:
           if ($result.checks.version -ne '0.10.3') { throw 'One-file self-test version mismatch' }
           if ($result.checks.mesh_version -ne '0.5.0') { throw 'One-file embedded mesh version mismatch' }
           if ($result.checks.ci_isolated -ne $true) { throw 'One-file self-test was not CI-isolated' }
+          Write-Host '::notice::Smoke phase install'
           $install = Start-Process -FilePath dist\SwarmNetChat.exe -ArgumentList @('--install','--yes','--no-gpu','--no-launch','--no-shortcuts','--no-firewall','--install-dir',$testApp) -Wait -PassThru
           if ($install.ExitCode -ne 0) { throw 'One-file install smoke test failed' }
           foreach ($rel in @('SwarmNetChat.exe','bin\swarmnet-mesh.exe','build-flavor.txt','assets\swarmnet.ico')) {
@@ -194,6 +195,7 @@ jobs:
           Set-Content -Path (Join-Path $migrationApp 'data\conversations.json') -Value '[{"id":"keep-me","title":"Keep me","messages":[]}]' -Encoding ascii
           Set-Content -Path (Join-Path $migrationApp 'python\python.exe') -Value 'old bundled python marker' -Encoding ascii
           Set-Content -Path (Join-Path $migrationApp 'chat_app.py') -Value '# 0.10.1 style install' -Encoding ascii
+          Write-Host '::notice::Smoke phase migration'
           $migration = Start-Process -FilePath dist\SwarmNetChat.exe -ArgumentList @('--install','--yes','--no-gpu','--no-launch','--no-shortcuts','--no-firewall','--install-dir',$migrationApp) -Wait -PassThru
           if ($migration.ExitCode -ne 0) { throw 'Migration install smoke test failed' }
           if ((Get-Content (Join-Path $migrationApp 'data\conversations.json') -Raw) -notmatch 'keep-me') { throw 'Migration lost conversations' }
@@ -206,23 +208,27 @@ jobs:
           $installCmd = Join-Path $fallback 'Install SwarmNet Chat.cmd'
           $cmdOut = Join-Path $env:RUNNER_TEMP 'swarmnetchat-cmd-install.out'
           $cmdErr = Join-Path $env:RUNNER_TEMP 'swarmnetchat-cmd-install.err'
+          Write-Host '::notice::Smoke phase cmd-install'
           $cmdInstall = Start-Process -FilePath $installCmd -ArgumentList @('--yes','--no-gpu','--no-launch','--no-shortcuts','--no-firewall','--install-dir',$cmdTarget) -WorkingDirectory $env:RUNNER_TEMP -RedirectStandardInput $stdinFile -RedirectStandardOutput $cmdOut -RedirectStandardError $cmdErr -Wait -PassThru
           Get-Content $cmdOut -ErrorAction SilentlyContinue | Write-Host
           Get-Content $cmdErr -ErrorAction SilentlyContinue | Write-Host
           if ($cmdInstall.ExitCode -ne 0) { throw "Fallback Install SwarmNet Chat.cmd smoke test failed with exit $($cmdInstall.ExitCode)" }
           if (-not (Test-Path (Join-Path $cmdTarget 'SwarmNetChat.exe'))) { throw 'Fallback cmd install did not install SwarmNetChat.exe' }
           $uninstallCmd = Join-Path $fallback 'Uninstall SwarmNet Chat.cmd'
+          Write-Host '::notice::Smoke phase cmd-uninstall'
           $cmdUninstall = Start-Process -FilePath $uninstallCmd -ArgumentList @('--yes','--install-dir',$cmdTarget) -WorkingDirectory $env:RUNNER_TEMP -RedirectStandardInput $stdinFile -RedirectStandardOutput $cmdOut -RedirectStandardError $cmdErr -Wait -PassThru
           Get-Content $cmdOut -ErrorAction SilentlyContinue | Write-Host
           Get-Content $cmdErr -ErrorAction SilentlyContinue | Write-Host
           if ($cmdUninstall.ExitCode -ne 0) { throw "Fallback Uninstall SwarmNet Chat.cmd smoke test failed with exit $($cmdUninstall.ExitCode)" }
           if (Test-Path $cmdTarget) { throw 'Fallback cmd uninstall left the app folder behind' }
           $backgroundApp = Join-Path $env:RUNNER_TEMP 'SwarmNetChat-background-test'
+          Write-Host '::notice::Smoke phase background-install'
           $backgroundInstall = Start-Process -FilePath dist\SwarmNetChat.exe -ArgumentList @('--install','--yes','--no-gpu','--no-launch','--no-shortcuts','--no-firewall','--install-dir',$backgroundApp) -Wait -PassThru
           if ($backgroundInstall.ExitCode -ne 0) { throw 'Background test install failed' }
           $env:SWARMNET_CHAT_APP_DIR = $backgroundApp
           $env:SWARMNET_CHAT_DATA = Join-Path $backgroundApp 'data'
           $consoleBefore = @(Get-Process cmd,powershell,pwsh,conhost -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)
+          Write-Host '::notice::Smoke phase background'
           $background = Start-Process -FilePath (Join-Path $backgroundApp 'SwarmNetChat.exe') -ArgumentList @('--background') -PassThru
           try {
             Start-Sleep -Seconds 30
@@ -243,7 +249,9 @@ jobs:
             if ($meshText -notmatch 'isolated CI test swarm: loopback only; public bootstrap, DHT discovery, mDNS, and relays disabled') { throw 'Background Chat smoke did not prove isolated CI test swarm in mesh.log' }
             if ($meshText -match 'connected to the public libp2p network') { throw 'Background Chat smoke joined public libp2p bootstrap' }
             Write-Host 'Background Chat smoke ran in isolated CI test swarm (public bootstrap disabled)'
-            $quit = Start-Process -FilePath (Join-Path $backgroundApp 'SwarmNetChat.exe') -ArgumentList @('--quit') -Wait -PassThru
+          Write-Host '::notice::Smoke phase quit'
+            $quit = Start-Process -FilePath (Join-Path $backgroundApp 'SwarmNetChat.exe') -ArgumentList @('--quit') -PassThru
+            if (-not $quit.WaitForExit(15000)) { $quit.Kill(); throw 'Quit command did not exit within 15 seconds' }
             Start-Sleep -Seconds 3
             $remaining = @(Get-Process SwarmNetChat -ErrorAction SilentlyContinue)
             if ($remaining.Count -gt 0) { throw "Quit left SwarmNetChat processes behind: $($remaining.Count)" }
@@ -258,6 +266,7 @@ jobs:
           $env:SWARMNET_CHAT_WINDOW_READY = $ready
           $windowOut = Join-Path $env:RUNNER_TEMP 'swarmnetchat-window-smoke.out'
           $windowErr = Join-Path $env:RUNNER_TEMP 'swarmnetchat-window-smoke.err'
+          Write-Host '::notice::Smoke phase window'
           $window = Start-Process -FilePath (Join-Path $testApp 'SwarmNetChat.exe') -ArgumentList @('--window-smoke','--install-dir',$testApp) -RedirectStandardOutput $windowOut -RedirectStandardError $windowErr -PassThru
           if (-not $window.WaitForExit(30000)) { $window.Kill(); throw 'Native window smoke test did not reach and leave its event loop' }
           Get-Content $windowOut -ErrorAction SilentlyContinue | Write-Host
@@ -270,6 +279,7 @@ jobs:
           Write-Host "Native window smoke ready: $($readyResult.title) pid $($readyResult.pid)"
           $nodeOut = Join-Path $env:RUNNER_TEMP 'swarmnetchat-node-smoke.out'
           $nodeErr = Join-Path $env:RUNNER_TEMP 'swarmnetchat-node-smoke.err'
+          Write-Host '::notice::Smoke phase node'
           $node = Start-Process -FilePath (Join-Path $testApp 'SwarmNetChat.exe') -ArgumentList @('--node','--coordinator','mesh','--mesh-link','--name','ci-node') -RedirectStandardOutput $nodeOut -RedirectStandardError $nodeErr -PassThru
           Start-Sleep -Seconds 30
           if ($node.HasExited) {
