@@ -7,6 +7,7 @@ import threading
 import time
 import unittest
 import urllib.request
+from unittest import mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
@@ -336,3 +337,61 @@ class FreshInstallNoInviteTests(TempData):
             self.assertNotIn("Paste the SwarmNet invite code", text, name)
             self.assertNotIn("paste your SwarmNet invite code", text, name)
             self.assertNotIn("--invite <code>", text, name)
+
+
+class WindowLaunchTests(TempData):
+    def setUp(self):
+        super().setUp()
+        chat_app._window_proc = None
+        chat_app._window_monitor = None
+
+    def tearDown(self):
+        chat_app._window_proc = None
+        chat_app._window_monitor = None
+        super().tearDown()
+
+    def test_window_launch_is_gui_logged_and_ready_checked(self):
+        seen = {}
+        class P:
+            pid = 4321
+            returncode = None
+            def poll(self): return None
+        def fake_popen(cmd, **kw):
+            seen.update(cmd=cmd, kw=kw)
+            Path(kw["env"]["SWARMNET_CHAT_WINDOW_READY"]).write_text('{"ok": true}')
+            return P()
+        with mock.patch.object(chat_app.subprocess, "Popen", fake_popen):
+            proc = chat_app.open_window()
+            chat_app._window_monitor.join(timeout=2)
+        self.assertEqual(proc.pid, 4321)
+        self.assertTrue(seen["cmd"][-1].endswith("chat_window.py"))
+        self.assertNotIn("python.exe", Path(seen["cmd"][0]).name.lower())
+        self.assertIsNotNone(seen["kw"]["stdout"])
+        self.assertEqual(seen["kw"]["stderr"], chat_app.subprocess.STDOUT)
+        self.assertEqual(seen["kw"]["creationflags"] & 0x08000000, 0)  # no CREATE_NO_WINDOW
+        self.assertIn("SWARMNET_CHAT_WINDOW_READY", seen["kw"]["env"])
+        self.assertIn("window ready", (Path(self.tmp.name) / "logs" / "app.log").read_text())
+
+    def test_window_early_exit_is_surfaced_not_silent(self):
+        class P:
+            pid = 4322
+            returncode = 7
+            def poll(self): return 7
+        errors = []
+        with mock.patch.object(chat_app.subprocess, "Popen", return_value=P()), \
+             mock.patch.object(chat_app, "show_window_error", errors.append):
+            chat_app.open_window()
+            chat_app._window_monitor.join(timeout=2)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("exited with code 7", errors[0])
+
+    def test_existing_window_is_focused_not_duplicated(self):
+        class P:
+            pid = 4323
+            def poll(self): return None
+        chat_app._window_proc = P()
+        with mock.patch.object(chat_app.subprocess, "Popen") as popen, \
+             mock.patch.object(chat_app, "_focus_window", return_value=True) as focus:
+            self.assertIs(chat_app.open_window(), chat_app._window_proc)
+        popen.assert_not_called()
+        focus.assert_called_once()

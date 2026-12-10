@@ -315,11 +315,11 @@ def apply_update(target: Path) -> int:
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     # Internal modes first: their arguments belong to the child program.
-    if argv[:1] == ["--window"]:
-        set_runtime_env(app_dir())
+    if argv[:1] in (["--window"], ["--window-smoke"]):
+        install_dir = argv[argv.index("--install-dir") + 1] if "--install-dir" in argv[:-1] else None
+        set_runtime_env(app_dir(install_dir))
         import chat_window
-        chat_window.Window().mainloop()
-        return 0
+        return chat_window.main(smoke=argv[0] == "--window-smoke")
     if argv[:1] == ["--node"]:
         set_runtime_env(app_dir())
         from swarmnet_core.node import Node

@@ -4,7 +4,7 @@ This is a real desktop window (Tk), not Edge, not a browser tab, and not
 WebView2. It talks only to the local SwarmNet Chat service on 127.0.0.1.
 """
 from __future__ import annotations
-import json, threading, urllib.request, urllib.error
+import json, threading, time, traceback, urllib.parse, urllib.request, urllib.error
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
@@ -13,6 +13,36 @@ BASE = "http://127.0.0.1:8481"
 import os, sys
 APP = Path(os.environ.get("SWARMNET_CHAT_APP_DIR") or (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent))
 RESOURCE = Path(getattr(sys, "_MEIPASS", APP))
+DATA = Path(os.environ.get("SWARMNET_CHAT_DATA") or APP / "data")
+
+def log_window(message):
+    try:
+        path = DATA / "logs" / "window.log"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {message}\n")
+    except OSError:
+        pass
+    try:
+        print(message, flush=True)
+    except Exception:
+        pass
+
+def show_startup_error(detail):
+    log_window("window startup failed: " + detail.replace("\n", " | "))
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(None, "SwarmNet Chat could not open its window.\n\n" + detail + "\n\nDetails were saved to:\n" + str(DATA / "logs" / "window.log"), "SwarmNet Chat", 0x10)
+            return
+        except Exception:
+            log_window(traceback.format_exc())
+    try:
+        root = tk.Tk(); root.withdraw()
+        messagebox.showerror("SwarmNet Chat", "SwarmNet Chat could not open its window.\n\n" + detail)
+        root.destroy()
+    except Exception:
+        log_window(traceback.format_exc())
 
 def api(path, body=None):
     data = json.dumps(body).encode() if body is not None else None
@@ -33,6 +63,26 @@ class Window(tk.Tk):
         self.current = None; self.messages = []; self.busy = False; self.attachments = []
         self._build(); self.refresh_conversations(); self.refresh_state()
         self.after(5000, self._poll)
+        self.after_idle(self._announce_ready)
+    def _safe_after(self, callback):
+        try:
+            self.after(0, callback)
+        except (tk.TclError, RuntimeError):
+            pass
+    def _announce_ready(self):
+        self.update_idletasks(); self.deiconify(); self.lift()
+        try: self.focus_force()
+        except tk.TclError: pass
+        self.update_idletasks()
+        ready = os.environ.get("SWARMNET_CHAT_WINDOW_READY")
+        payload = {"ok": True, "pid": os.getpid(), "viewable": bool(self.winfo_viewable()), "mapped": bool(self.winfo_ismapped()), "title": self.title()}
+        if ready:
+            try:
+                path = Path(ready); path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(payload), encoding="utf-8")
+            except OSError:
+                log_window(traceback.format_exc())
+        log_window("window ready " + json.dumps(payload))
     def _build(self):
         style = ttk.Style(self); style.theme_use("clam")
         style.configure("TFrame", background="#141B2D"); style.configure("TLabel", background="#141B2D", foreground="#DCE3F2")
@@ -64,7 +114,7 @@ class Window(tk.Tk):
         def work():
             try: state = api("/api/app/state")
             except Exception: return
-            self.after(0, lambda: self._show_state(state))
+            self._safe_after(lambda: self._show_state(state))
         threading.Thread(target=work, daemon=True).start()
     def _show_state(self, s):
         self.version.config(text=f"Chat {s.get('chat_version','0.10.2')} · {s.get('compatibility','')}")
@@ -76,14 +126,16 @@ class Window(tk.Tk):
     def refresh_conversations(self):
         q = self.search.get().strip() if hasattr(self, "search") else ""
         def work():
-            try: rows = api("/api/app/conversations?query=" + urllib.request.quote(q)).get("conversations", [])
-            except Exception: rows = []
-            self.after(0, lambda: self._show_conversations(rows))
+            try:
+                rows = api("/api/app/conversations?query=" + urllib.parse.quote(q)).get("conversations", []); ok = True
+            except Exception:
+                rows = []; ok = False
+            self._safe_after(lambda: self._show_conversations(rows, ok))
         threading.Thread(target=work, daemon=True).start()
-    def _show_conversations(self, rows):
+    def _show_conversations(self, rows, ok=True):
         self.rows = rows; self.listbox.delete(0, "end")
         for r in rows: self.listbox.insert("end", r.get("title", "Chat"))
-        if not rows and self.current is None: self.new_chat()
+        if ok and not rows and self.current is None: self.new_chat()
     def _select(self, _event=None):
         sel = self.listbox.curselection()
         if not sel: return
@@ -91,21 +143,21 @@ class Window(tk.Tk):
     def new_chat(self):
         def work():
             try: row = api("/api/app/conversations", {"title": "New chat"})
-            except Exception as e: self.after(0, lambda: messagebox.showerror("SwarmNet Chat", str(e))); return
-            self.after(0, lambda: (setattr(self, "current", row), setattr(self, "messages", []), self._render(), self.refresh_conversations()))
+            except Exception as e: self._safe_after(lambda: messagebox.showerror("SwarmNet Chat", str(e))); return
+            self._safe_after(lambda: (setattr(self, "current", row), setattr(self, "messages", []), self._render(), self.refresh_conversations()))
         threading.Thread(target=work, daemon=True).start()
     def rename(self):
         if not self.current: return
         title = simpledialog.askstring("Rename chat", "Title:", initialvalue=self.current.get("title", ""), parent=self)
         if title:
-            threading.Thread(target=lambda: (api("/api/app/conversations/rename", {"id": self.current["id"], "title": title}), self.after(0, self.refresh_conversations)), daemon=True).start()
+            threading.Thread(target=lambda: (api("/api/app/conversations/rename", {"id": self.current["id"], "title": title}), self._safe_after(self.refresh_conversations)), daemon=True).start()
     def split(self):
         if not self.current: return
         seed = simpledialog.askstring("Split chat", "Editable summary for the new chat:", initialvalue="", parent=self)
         if seed is None: return
         def work():
             row = api("/api/app/conversations/split", {"id": self.current["id"], "summary": seed or None})
-            self.after(0, lambda: (setattr(self, "current", row), setattr(self, "messages", list(row.get("messages", []))), self._render(), self.refresh_conversations()))
+            self._safe_after(lambda: (setattr(self, "current", row), setattr(self, "messages", list(row.get("messages", []))), self._render(), self.refresh_conversations()))
         threading.Thread(target=work, daemon=True).start()
     def attach(self):
         paths = filedialog.askopenfilenames(title="Attach text or code files")
@@ -157,10 +209,23 @@ class Window(tk.Tk):
                 self.messages.append({"role": "assistant", "content": answer})
             except Exception as e:
                 self.messages.append({"role": "assistant", "content": f"Could not get an answer: {e}"})
-            self.after(0, self._done)
+            self._safe_after(self._done)
         threading.Thread(target=work, daemon=True).start()
     def _done(self):
         self.busy = False; self.send_button.config(text="Send", state="normal"); self._render(); self._save(); self.refresh_conversations()
 
+def main(smoke=False):
+    try:
+        window = Window()
+        if smoke:
+            # Prove the real window reaches its event loop, then close cleanly.
+            window.after(750, window.destroy)
+        window.mainloop()
+        return 0
+    except Exception:
+        detail = traceback.format_exc()
+        show_startup_error(detail)
+        return 1
+
 if __name__ == "__main__":
-    Window().mainloop()
+    raise SystemExit(main(smoke="--window-smoke" in sys.argv))

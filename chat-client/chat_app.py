@@ -27,6 +27,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from pathlib import Path
 
 FROZEN = bool(getattr(sys, "frozen", False))
@@ -369,11 +370,131 @@ def start_portal(app_get: dict | None = None, app_post: dict | None = None) -> N
     log(f"chat page on {CHAT_URL}")
 
 
-def open_window() -> None:
-    """Open the native SwarmNet Chat window. No Edge, browser fallback, or WebView2."""
-    cmd = [sys.executable, "--window"] if FROZEN else [console_python(), str(APP / "chat_window.py")]
-    subprocess.Popen(cmd, cwd=str(APP), env=dict(os.environ, SWARMNET_CHAT_APP_DIR=str(APP)),
-                     creationflags=hidden_flags())
+_window_proc: subprocess.Popen | None = None
+_window_monitor: threading.Thread | None = None
+_window_lock = threading.Lock()
+
+
+def window_python() -> str:
+    """GUI interpreter for the native window. The old path used python.exe with
+    CREATE_NO_WINDOW and discarded stderr, so a startup failure looked like
+    nothing happened. pythonw is the Windows GUI interpreter; stderr is still
+    redirected to window.log below."""
+    if FROZEN:
+        return sys.executable
+    py = Path(sys.executable)
+    if py.name.lower() == "python.exe":
+        gui = py.with_name("pythonw.exe")
+        if gui.exists():
+            return str(gui)
+    return sys.executable
+
+
+def window_command() -> list[str]:
+    return [sys.executable, "--window"] if FROZEN else [window_python(), str(APP / "chat_window.py")]
+
+
+def window_creation_flags() -> int:
+    # Deliberately no CREATE_NO_WINDOW: this child owns a visible GUI window.
+    return getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200) if WIN else 0
+
+
+def show_window_error(detail: str) -> None:
+    log("window launch failed: " + detail.replace("\n", " | "))
+    if WIN:
+        try:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(
+                None,
+                "SwarmNet Chat could not open its window.\n\n" + detail +
+                "\n\nDetails were saved to:\n" + str(data_dir() / "logs" / "window.log"),
+                "SwarmNet Chat", 0x10)
+            return
+        except Exception:
+            log("could not show window error dialog: " + traceback.format_exc(limit=3))
+
+
+def _focus_window(proc: subprocess.Popen) -> bool:
+    if not WIN:
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        found = []
+        callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def callback(hwnd, _lparam):
+            pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if pid.value == proc.pid and user32.IsWindowVisible(hwnd):
+                found.append(hwnd)
+                return False
+            return True
+        user32.EnumWindows(callback_type(callback), 0)
+        if not found:
+            return False
+        hwnd = found[0]
+        user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        user32.SetForegroundWindow(hwnd)
+        return True
+    except Exception:
+        log("could not focus existing window: " + traceback.format_exc(limit=3))
+        return False
+
+
+def _monitor_window(proc: subprocess.Popen, ready: Path) -> None:
+    deadline = time.time() + 45
+    while time.time() < deadline:
+        if ready.exists():
+            log(f"window ready (pid {proc.pid})")
+            return
+        code = proc.poll()
+        if code is not None:
+            tail = ""
+            try:
+                tail = (data_dir() / "logs" / "window.log").read_text(encoding="utf-8", errors="ignore")[-2000:].strip()
+            except OSError:
+                pass
+            show_window_error(f"The window process exited with code {code} before it became visible." +
+                              (("\n\n" + tail) if tail else ""))
+            return
+        time.sleep(0.1)
+    if proc.poll() is None and not ready.exists():
+        show_window_error("The window process is running but did not report that it became visible within 45 seconds.")
+
+
+def open_window() -> subprocess.Popen | None:
+    """Open or focus the native SwarmNet Chat window, with failures logged and shown."""
+    global _window_proc, _window_monitor
+    with _window_lock:
+        if _window_proc is not None and _window_proc.poll() is None:
+            log(f"window already running (pid {_window_proc.pid}); focusing it")
+            _focus_window(_window_proc)
+            return _window_proc
+        ready = data_dir() / "logs" / "window-ready.json"
+        try:
+            ready.parent.mkdir(parents=True, exist_ok=True)
+            ready.unlink(missing_ok=True)
+        except OSError:
+            pass
+        env = dict(os.environ, SWARMNET_CHAT_APP_DIR=str(APP),
+                   SWARMNET_CHAT_DATA=str(data_dir()),
+                   SWARMNET_CHAT_WINDOW_READY=str(ready), PYTHONUNBUFFERED="1")
+        try:
+            proc = subprocess.Popen(window_command(), cwd=str(APP), env=env,
+                                    stdout=open_log("window"), stderr=subprocess.STDOUT,
+                                    creationflags=window_creation_flags())
+        except Exception as e:
+            log("window launch exception: " + traceback.format_exc())
+            threading.Thread(target=show_window_error, args=(f"Could not start the window process: {e}",),
+                             daemon=True, name="window-error").start()
+            return None
+        _window_proc = proc
+        log(f"window process started (pid {proc.pid})")
+        _window_monitor = threading.Thread(target=_monitor_window, args=(proc, ready),
+                                           daemon=True, name="window-monitor")
+        _window_monitor.start()
+        return proc
 
 
 # ---------------------------------------------------------------- single instance

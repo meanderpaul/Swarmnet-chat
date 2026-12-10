@@ -163,6 +163,22 @@ jobs:
           $installedFiles = @(Get-ChildItem $testApp -Recurse -File)
           Write-Host "Installed one-file side files: $($installedFiles.Count)"
           if ($installedFiles.Count -gt 30) { throw 'One-file install extracted too many visible files' }
+          $ready = Join-Path $testApp 'data\logs\window-ready.json'
+          Remove-Item $ready -Force -ErrorAction SilentlyContinue
+          $env:SWARMNET_CHAT_APP_DIR = $testApp
+          $env:SWARMNET_CHAT_DATA = Join-Path $testApp 'data'
+          $env:SWARMNET_CHAT_WINDOW_READY = $ready
+          $windowOut = Join-Path $env:RUNNER_TEMP 'swarmnetchat-window-smoke.out'
+          $windowErr = Join-Path $env:RUNNER_TEMP 'swarmnetchat-window-smoke.err'
+          $window = Start-Process -FilePath (Join-Path $testApp 'SwarmNetChat.exe') -ArgumentList @('--window-smoke','--install-dir',$testApp) -RedirectStandardOutput $windowOut -RedirectStandardError $windowErr -PassThru
+          if (-not $window.WaitForExit(30000)) { $window.Kill(); throw 'Native window smoke test did not reach and leave its event loop' }
+          Get-Content $windowOut -ErrorAction SilentlyContinue | Write-Host
+          Get-Content $windowErr -ErrorAction SilentlyContinue | Write-Host
+          if ($window.ExitCode -ne 0) { throw "Native window smoke test exited $($window.ExitCode)" }
+          if (-not (Test-Path $ready)) { throw 'Native window did not report ready' }
+          $readyResult = Get-Content $ready -Raw | ConvertFrom-Json
+          if (-not $readyResult.ok -or -not $readyResult.viewable) { throw 'Native window was not viewable in smoke test' }
+          Write-Host "Native window smoke ready: $($readyResult.title) pid $($readyResult.pid)"
 
       - name: Build and verify update package
         run: |
@@ -275,7 +291,7 @@ jobs:
 
           Included updates, each fully implemented:
 
-          - Native SwarmNet Chat window with its own icon and Windows app identity, with no Edge, browser fallback, or WebView2.
+          - Native SwarmNet Chat window with its own icon and Windows app identity, with no Edge, browser fallback, or WebView2. Window launch now uses the GUI interpreter, reports when the window is visible, logs startup failures, and shows an error dialog instead of failing silently.
           - Saved local conversations with jump, search, rename, context-use warning, split recommendation, and editable summary seed.
           - Plain node connection status and active node registration/heartbeat, including chat role, mesh pin, swarm view, coordinator discovery, and validated WAN stage assignment handling.
           - Agent/model/adapter/Graphify rollout notice from real coordinator serving, update, Graphify, or Chat updater state.
