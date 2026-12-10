@@ -1,0 +1,296 @@
+name: SwarmNet Chat CI
+
+on:
+  push:
+    branches: [main, chat-0.10-interface]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the v0.10.0 GitHub Release after CI passes
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: swarmnet-chat-ci-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CHAT_VERSION: '0.10.0'
+  RELEASE_TAG: 'v0.10.0'
+
+jobs:
+  test:
+    name: Ubuntu tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache: false
+      - name: Python tests
+        run: |
+          python -m pip install --upgrade pip pytest numpy
+          python -m pytest -q chat-client/tests swarmnet/tests/test_build_flavor.py
+      - name: Go vet, test, and build mesh
+        working-directory: swarmnet/mesh
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          go vet ./...
+          go test -count=1 ./...
+          go build -trimpath -o /tmp/swarmnet-mesh .
+          test "$(/tmp/swarmnet-mesh version)" = "0.5.0"
+
+  windows:
+    name: Windows package
+    needs: test
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        id: python
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache: false
+
+      - name: Lay out isolated Chat package
+        run: |
+          $pkg = 'dist\SwarmNetChat'
+          New-Item -ItemType Directory -Force $pkg, "$pkg\bin" | Out-Null
+          $chatFiles = @(
+            'chat-client\chat_app.py',
+            'chat-client\chat_update.py',
+            'chat-client\chat_page.html',
+            'chat-client\chat_window.py',
+            'chat-client\chat_state.py',
+            'chat-client\chat_version.py',
+            'chat-client\chat_installer.py',
+            'chat-client\SwarmNetChat.cs'
+          )
+          Copy-Item $chatFiles $pkg
+          Copy-Item chat-client\package\* $pkg
+          Copy-Item swarmnet\swarmnet.py, swarmnet\requirements-node.txt, swarmnet\requirements-node-amd.txt $pkg
+          Copy-Item swarmnet\swarmnet_core $pkg -Recurse
+          Copy-Item swarmnet\assets $pkg -Recurse
+          Remove-Item "$pkg\swarmnet_core\dashboard.html" -Force -ErrorAction SilentlyContinue
+          Remove-Item "$pkg\swarmnet_core\coordinator.py" -Force -ErrorAction SilentlyContinue
+          Remove-Item "$pkg\swarmnet_core\panel.py" -Force -ErrorAction SilentlyContinue
+          Get-ChildItem $pkg -Recurse -Directory -Filter __pycache__ | Remove-Item -Recurse -Force
+          Set-Content -Path "$pkg\build-flavor.txt" -Value 'chat' -Encoding ascii
+          $required = @(
+            'chat_app.py','chat_update.py','chat_page.html','chat_window.py','chat_state.py',
+            'chat_version.py','chat_installer.py','SwarmNetChat.cs','swarmnet.py',
+            'requirements-node.txt','requirements-node-amd.txt','build-flavor.txt',
+            'swarmnet_core\portal.py','swarmnet_core\roles.py','assets\swarmnet.ico'
+          )
+          foreach ($rel in $required) {
+            if (-not (Test-Path (Join-Path $pkg $rel))) { throw "Missing package file: $rel" }
+          }
+          foreach ($rel in @('swarmnet_core\dashboard.html','swarmnet_core\coordinator.py','swarmnet_core\panel.py')) {
+            if (Test-Path (Join-Path $pkg $rel)) { throw "Desktop-only file in Chat package: $rel" }
+          }
+
+      - name: Build swarmnet-mesh.exe
+        working-directory: swarmnet/mesh
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          go vet ./...
+          go test -count=1 ./...
+          go build -trimpath -ldflags '-s -w' -o ..\..\dist\SwarmNetChat\bin\swarmnet-mesh.exe .
+          $version = (& ..\..\dist\SwarmNetChat\bin\swarmnet-mesh.exe version).Trim()
+          if ($version -ne '0.5.0') { throw "Unexpected mesh version: $version" }
+
+      - name: Bundle full Python with Tk and tray libraries
+        run: |
+          $sourcePython = Split-Path -Parent '${{ steps.python.outputs.python-path }}'
+          $py = 'dist\SwarmNetChat\python'
+          New-Item -ItemType Directory -Force $py | Out-Null
+          Copy-Item "$sourcePython\*" $py -Recurse -Force
+          # The embeddable Python distribution does not include tkinter/Tcl-Tk.
+          # Copying the full setup-python installation keeps Lib\tkinter, DLLs,
+          # and tcl together so the native window works on a clean PC.
+          foreach ($rel in @('python.exe','pythonw.exe','Lib\tkinter\__init__.py','tcl')) {
+            if (-not (Test-Path (Join-Path $py $rel))) { throw "Bundled Python is missing $rel" }
+          }
+          & "$py\python.exe" -m pip install --upgrade pip
+          & "$py\python.exe" -m pip install 'pystray>=0.19' 'Pillow>=10'
+          $verify = @'
+          import sys
+          sys.path.insert(0, r'dist\SwarmNetChat')
+          import tkinter
+          root = tkinter.Tk()
+          root.withdraw()
+          root.update_idletasks()
+          root.destroy()
+          import pystray
+          import PIL
+          import swarmnet_core.portal
+          print('bundled Python Tk/tray/portal ok')
+          '@
+          $verify | Set-Content verify_bundled_python.py -Encoding utf8
+          & "$py\python.exe" verify_bundled_python.py
+          if ($LASTEXITCODE -ne 0) { throw 'Bundled Python verification failed' }
+
+      - name: Build SwarmNetChat.exe
+        run: |
+          $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          if (-not (Test-Path $csc)) { $csc = "$env:WINDIR\Microsoft.NET\Framework\v4.0.30319\csc.exe" }
+          if (-not (Test-Path $csc)) { throw 'csc.exe not found' }
+          & $csc /nologo /target:winexe /optimize+ /win32icon:dist\SwarmNetChat\assets\swarmnet.ico `
+            /reference:System.Windows.Forms.dll /out:dist\SwarmNetChat\SwarmNetChat.exe `
+            dist\SwarmNetChat\SwarmNetChat.cs
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path dist\SwarmNetChat\SwarmNetChat.exe)) {
+            throw "SwarmNetChat.exe didn't build"
+          }
+          $fileVersion = (Get-Item dist\SwarmNetChat\SwarmNetChat.exe).VersionInfo.FileVersion
+          if ($fileVersion -ne '0.10.0.0') { throw "Unexpected SwarmNetChat.exe version: $fileVersion" }
+
+      - name: Build and verify update package
+        run: |
+          & dist\SwarmNetChat\python\python.exe chat-client\make_update.py dist\SwarmNetChat dist-update
+          $verify = @'
+          import json
+          import zipfile
+          from pathlib import Path
+          manifest = json.loads(Path('dist-update/update.json').read_text())
+          assert manifest['version'] == '0.10.0', manifest
+          assert manifest['file'] == 'SwarmNetChat-update-0.10.0.zip', manifest
+          with zipfile.ZipFile(Path('dist-update') / manifest['file']) as z:
+              names = set(z.namelist())
+              assert z.read('build-flavor.txt') == b'chat\n'
+          required = {
+              'build-flavor.txt', 'chat_window.py', 'chat_state.py', 'chat_version.py',
+              'swarmnet_core/roles.py', 'swarmnet_core/meshlink.py', 'swarmnet_core/node.py',
+          }
+          missing = required - names
+          assert not missing, f'missing update files: {sorted(missing)}'
+          forbidden = {
+              'swarmnet_core/dashboard.html',
+              'swarmnet_core/coordinator.py',
+              'swarmnet_core/panel.py',
+          }
+          present = forbidden & names
+          assert not present, f'Desktop-only files in update package: {sorted(present)}'
+          # Coordinator and pipe protocol source is compiled into swarmnet-mesh.exe;
+          # verify the aligned connector markers in the Python runtime instead.
+          meshlink = Path('dist/SwarmNetChat/swarmnet_core/meshlink.py').read_text()
+          node = Path('dist/SwarmNetChat/swarmnet_core/node.py').read_text()
+          assert 'pipe_open' in meshlink and 'own_pin' in meshlink
+          assert 'mesh_pin' in node and 'swarm_view.json' in node
+          print(json.dumps(manifest, indent=1))
+          '@
+          $verify | Set-Content verify_update.py -Encoding utf8
+          & dist\SwarmNetChat\python\python.exe verify_update.py
+          if ($LASTEXITCODE -ne 0) { throw 'Update package verification failed' }
+
+      - name: Zip Windows package
+        run: |
+          if (Test-Path SwarmNetChat-windows.zip) { Remove-Item SwarmNetChat-windows.zip -Force }
+          Compress-Archive -Path dist\SwarmNetChat -DestinationPath SwarmNetChat-windows.zip
+          $verify = @'
+          import zipfile
+          names = set(zipfile.ZipFile('SwarmNetChat-windows.zip').namelist())
+          required = {
+              'SwarmNetChat/SwarmNetChat.exe',
+              'SwarmNetChat/bin/swarmnet-mesh.exe',
+              'SwarmNetChat/python/python.exe',
+              'SwarmNetChat/python/pythonw.exe',
+              'SwarmNetChat/python/Lib/tkinter/__init__.py',
+              'SwarmNetChat/chat_window.py',
+              'SwarmNetChat/build-flavor.txt',
+          }
+          missing = required - names
+          assert not missing, f'missing Windows package files: {sorted(missing)}'
+          forbidden = {
+              'SwarmNetChat/swarmnet_core/dashboard.html',
+              'SwarmNetChat/swarmnet_core/coordinator.py',
+              'SwarmNetChat/swarmnet_core/panel.py',
+          }
+          present = forbidden & names
+          assert not present, f'Desktop-only files in Windows package: {sorted(present)}'
+          assert any(name.startswith('SwarmNetChat/python/tcl/') for name in names), 'Tcl runtime missing'
+          print(f'Windows package ok: {len(names)} entries')
+          '@
+          $verify | Set-Content verify_windows_zip.py -Encoding utf8
+          & dist\SwarmNetChat\python\python.exe verify_windows_zip.py
+          if ($LASTEXITCODE -ne 0) { throw 'Windows package verification failed' }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: swarmnet-chat-0.10.0
+          path: |
+            SwarmNetChat-windows.zip
+            dist-update/SwarmNetChat-update-0.10.0.zip
+            dist-update/update.json
+          if-no-files-found: error
+
+  publish:
+    name: Publish v0.10.0 release
+    needs: windows
+    if: >-
+      github.ref == 'refs/tags/v0.10.0' ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: swarmnet-chat-0.10.0
+          path: release-assets
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cat > release-notes.md <<'EOF'
+          SwarmNet Chat 0.10.0 is the first separately versioned grouped Chat interface update. It is compatible with Desktop/Core 0.9.48 or newer.
+
+          Included updates, each fully implemented:
+
+          - Native SwarmNet Chat window with its own icon and Windows app identity, with no Edge, browser fallback, or WebView2.
+          - Saved local conversations with jump, search, rename, context-use warning, split recommendation, and editable summary seed.
+          - Plain node connection status and active node registration/heartbeat, including chat role, mesh pin, swarm view, coordinator discovery, and validated WAN stage assignment handling.
+          - Agent/model/adapter/Graphify rollout notice from real coordinator serving, update, Graphify, or Chat updater state.
+          - Training progress from real coordinator job metrics, or signed public aggregate counts when only the mesh aggregate is reachable.
+          - Connector alignment with mesh-first Core, including coordinator peering and pin-addressed pipe tunnel support in the bundled mesh program.
+          - Chat-only package flavor guard. The package contains no Dashboard, coordinator, or panel files.
+
+          Coin, staking, voting, and voice companion are deferred from Chat 0.10.0, not stubbed.
+
+          Install: download **SwarmNetChat-windows.zip**, unzip it, double-click **Install SwarmNet Chat**, and paste the SwarmNet invite code you were given. The download includes its own Python with Tk support and the mesh program.
+          EOF
+          if gh release view "$RELEASE_TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release edit "$RELEASE_TAG" --repo "$GH_REPO" \
+              --title 'SwarmNet Chat 0.10.0' \
+              --notes-file release-notes.md \
+              --latest
+            gh release upload "$RELEASE_TAG" --repo "$GH_REPO" --clobber \
+              release-assets/SwarmNetChat-windows.zip \
+              release-assets/SwarmNetChat-update-0.10.0.zip \
+              release-assets/update.json
+          else
+            gh release create "$RELEASE_TAG" --repo "$GH_REPO" \
+              --target "$GITHUB_SHA" \
+              --title 'SwarmNet Chat 0.10.0' \
+              --notes-file release-notes.md \
+              --latest \
+              release-assets/SwarmNetChat-windows.zip \
+              release-assets/SwarmNetChat-update-0.10.0.zip \
+              release-assets/update.json
+          fi
