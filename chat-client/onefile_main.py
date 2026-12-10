@@ -45,6 +45,15 @@ def set_runtime_env(app: Path) -> None:
         os.environ["PYTHONPATH"] = os.pathsep.join(gpu_paths + ([old] if old else []))
 
 
+def require_isolation(launch: str) -> dict[str, str]:
+    """Fail closed in CI; normal installs keep public auto-join behavior."""
+    for p in (RESOURCE, Path(__file__).resolve().parent, Path(__file__).resolve().parent.parent / "swarmnet"):
+        if (p / "swarmnet_core").is_dir() and str(p) not in sys.path:
+            sys.path.insert(0, str(p))
+    from swarmnet_core.test_isolation import isolated_child_env
+    return isolated_child_env(launch=launch)
+
+
 def resource(name: str) -> Path:
     return RESOURCE / name
 
@@ -187,7 +196,7 @@ def write_config(app: Path, gpu_share: bool) -> None:
 def join_swarm(app: Path) -> None:
     mesh = app / "bin" / "swarmnet-mesh.exe"
     if mesh.exists():
-        env = dict(os.environ, SWARMNET_HOME=str(app / "data"))
+        env = dict(require_isolation("SwarmNet Chat installer join"), SWARMNET_HOME=str(app / "data"))
         subprocess.run([str(mesh), "join"], env=env, capture_output=True, text=True,
                        creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
 
@@ -211,6 +220,7 @@ def confirm_install() -> bool:
 
 
 def install(app: Path, yes=False, no_gpu=False, launch=True, make_shortcuts=True, make_firewall=True) -> int:
+    require_isolation("SwarmNet Chat installer smoke")
     if not yes and not confirm_install():
         return 1
     stop_running(app)
@@ -231,7 +241,7 @@ def install(app: Path, yes=False, no_gpu=False, launch=True, make_shortcuts=True
     if make_shortcuts:
         shortcuts(app)
     if launch and FROZEN:
-        subprocess.Popen([str(target)], cwd=str(app), env=dict(os.environ, SWARMNET_CHAT_APP_DIR=str(app)),
+        subprocess.Popen([str(target)], cwd=str(app), env=dict(require_isolation("SwarmNet Chat installer launch"), SWARMNET_CHAT_APP_DIR=str(app)),
                          creationflags=(subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW) if sys.platform == "win32" else 0)
     return 0
 
@@ -283,11 +293,14 @@ def self_test(app: Path) -> int:
     import swarmnet_core.portal  # noqa: F401
     import swarmnet_core.adapter  # noqa: F401
     checks["imports"] = True
+    from swarmnet_core.test_isolation import isolation_enabled, is_ci
+    checks["ci_isolated"] = isolation_enabled() if is_ci() else None
     checks["page"] = (resource("chat_page.html").exists() or (app / "chat_page.html").exists())
     checks["desktop_files"] = [str(p) for p in RESOURCE.rglob("*")
                                if p.name in ("dashboard.html", "coordinator.py", "panel.py")]
     ok = (checks["flavor"] == "chat" and checks["mesh_exists"] and checks["tk"]
-          and checks["imports"] and checks["page"] and not checks["desktop_files"])
+          and checks["imports"] and checks["page"] and not checks["desktop_files"]
+          and checks["ci_isolated"] is not False)
     print(json.dumps({"ok": ok, "checks": checks}, indent=1))
     return 0 if ok else 1
 
@@ -308,7 +321,7 @@ def apply_update(target: Path, open_window: bool = False) -> int:
             time.sleep(1)
     extract_runtime(app)
     subprocess.Popen([str(target)] + ([] if open_window else ["--background"]), cwd=str(app),
-                     env=dict(os.environ, SWARMNET_CHAT_APP_DIR=str(app)),
+                     env=dict(require_isolation("SwarmNet Chat update relaunch"), SWARMNET_CHAT_APP_DIR=str(app)),
                      creationflags=(subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW) if sys.platform == "win32" else 0)
     return 0
 
@@ -322,6 +335,7 @@ def main(argv=None) -> int:
         import chat_window
         return chat_window.main(smoke=argv[0] == "--window-smoke")
     if argv[:1] == ["--node"]:
+        require_isolation("SwarmNet Chat node smoke")
         set_runtime_env(app_dir())
         from swarmnet_core.node import Node
         ap = argparse.ArgumentParser(); ap.add_argument("--coordinator", required=True)
@@ -368,6 +382,8 @@ def main(argv=None) -> int:
     ap.add_argument("--install-dir")
     ap.add_argument("--self-test", action="store_true")
     a = ap.parse_args(argv)
+    if not a.quit and not a.self_test and not a.uninstall:
+        require_isolation("SwarmNet Chat background" if a.background else "SwarmNet Chat")
     app = app_dir(a.install_dir)
     if a.self_test:
         return self_test(app)

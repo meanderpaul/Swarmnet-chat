@@ -47,6 +47,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -91,9 +92,10 @@ var allowedTypes = map[string]bool{"text": true, "ping": true}
 type swarmConfig struct {
 	Version   int      `json:"v"`
 	Name      string   `json:"name"`
-	Key       string   `json:"key"` // 32 bytes, hex. The one public swarm's key: it is the same for everyone.
+	Key       string   `json:"key"` // 32 bytes, hex. Public swarm normally; ephemeral CI test swarm in isolated mode.
 	Bootstrap []string `json:"bootstrap,omitempty"`
 	Relays    []string `json:"relays,omitempty"` // SwarmNet relays to always use (multiaddrs with /p2p/<id>)
+	Isolated  bool     `json:"-"`                 // CI test mode: loopback only, no public bootstrap/DHT/relay discovery.
 }
 
 func homeDir() string {
@@ -135,7 +137,47 @@ func publicSwarm() *swarmConfig {
 	return &swarmConfig{Version: 1, Name: "SwarmNet", Key: hex.EncodeToString(h[:])}
 }
 
-func loadSwarm() (*swarmConfig, error) {
+var testSwarmIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{15,127}$`)
+
+func envTruthy(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+func isCI(getenv func(string) string) bool {
+	return envTruthy(getenv("GITHUB_ACTIONS")) || envTruthy(getenv("CI"))
+}
+
+func isolatedTestSwarm(getenv func(string) string) (*swarmConfig, bool, error) {
+	if !envTruthy(getenv("SWARMNET_TEST_SWARM")) &&
+		strings.TrimSpace(getenv("SWARMNET_TEST_SWARM_ID")) == "" &&
+		!envTruthy(getenv("SWARMNET_DISABLE_PUBLIC_BOOTSTRAP")) {
+		return nil, false, nil
+	}
+	id := strings.TrimSpace(getenv("SWARMNET_TEST_SWARM_ID"))
+	if !envTruthy(getenv("SWARMNET_TEST_SWARM")) || !testSwarmIDPattern.MatchString(id) ||
+		!envTruthy(getenv("SWARMNET_DISABLE_PUBLIC_BOOTSTRAP")) {
+		return nil, true, errors.New("refusing to launch SwarmNet mesh without complete CI isolation: set SWARMNET_TEST_SWARM=1, an ephemeral SWARMNET_TEST_SWARM_ID, and SWARMNET_DISABLE_PUBLIC_BOOTSTRAP=1 (runnervmadfh8 regression guard)")
+	}
+	h := sha256.Sum256([]byte("swarmnet-ci-test-swarm-v1:" + id))
+	c := &swarmConfig{Version: 1, Name: "SwarmNet CI test", Key: hex.EncodeToString(h[:]), Isolated: true}
+	if c.Key == publicSwarm().Key || namespace(c) == namespace(publicSwarm()) {
+		return nil, true, errors.New("refusing to launch SwarmNet mesh: CI test swarm matches the public swarm")
+	}
+	return c, true, nil
+}
+
+func loadSwarmFromEnv(getenv func(string) string) (*swarmConfig, error) {
+	if c, requested, err := isolatedTestSwarm(getenv); requested {
+		return c, err // Ignore swarm.json bootstrap/relays entirely in test mode.
+	}
+	if isCI(getenv) {
+		return nil, errors.New("refusing to launch SwarmNet mesh in CI without isolated test swarm: set SWARMNET_TEST_SWARM=1, an ephemeral SWARMNET_TEST_SWARM_ID, and SWARMNET_DISABLE_PUBLIC_BOOTSTRAP=1 (runnervmadfh8 regression guard)")
+	}
 	c := publicSwarm()
 	if b, err := os.ReadFile(filepath.Join(homeDir(), "swarm.json")); err == nil {
 		var old swarmConfig
@@ -144,6 +186,10 @@ func loadSwarm() (*swarmConfig, error) {
 		}
 	}
 	return c, nil
+}
+
+func loadSwarm() (*swarmConfig, error) {
+	return loadSwarmFromEnv(os.Getenv)
 }
 
 func saveSwarm(c *swarmConfig) {
@@ -1150,27 +1196,45 @@ func run(args []string) {
 		return out
 	}
 
-	h, err := libp2p.New(
+	listenAddrs := []string{
+		fmt.Sprintf("/ip4/0.0.0.0/tcp/%d", *port),
+		fmt.Sprintf("/ip4/0.0.0.0/udp/%d/quic-v1", *port),
+		fmt.Sprintf("/ip6/::/tcp/%d", *port),
+		fmt.Sprintf("/ip6/::/udp/%d/quic-v1", *port),
+	}
+	if sw.Isolated {
+		listenAddrs = []string{
+			fmt.Sprintf("/ip4/127.0.0.1/tcp/%d", *port),
+			fmt.Sprintf("/ip4/127.0.0.1/udp/%d/quic-v1", *port),
+			fmt.Sprintf("/ip6/::1/tcp/%d", *port),
+			fmt.Sprintf("/ip6/::1/udp/%d/quic-v1", *port),
+		}
+	}
+	opts := []libp2p.Option{
 		libp2p.Identity(loadIdentity()),
-		libp2p.ListenAddrStrings(
-			fmt.Sprintf("/ip4/0.0.0.0/tcp/%d", *port),
-			fmt.Sprintf("/ip4/0.0.0.0/udp/%d/quic-v1", *port),
-			fmt.Sprintf("/ip6/::/tcp/%d", *port),
-			fmt.Sprintf("/ip6/::/udp/%d/quic-v1", *port),
-		),
-		libp2p.NATPortMap(),         // ask the router to open a port (UPnP / NAT-PMP)
-		libp2p.EnableNATService(),   // help others learn if they're reachable
-		libp2p.EnableHolePunching(), // direct connections through home routers
-		libp2p.EnableRelay(),
-		libp2p.EnableAutoRelayWithPeerSource(peerSource), // relay fallback when hole punching fails
-		libp2p.Routing(func(h host.Host) (routing.PeerRouting, error) {
-			var err error
-			// kad-dht >= 0.43: New(host, options...) — the context argument was removed.
-			kdht, err = dht.New(h, dht.Mode(dht.ModeAuto),
-				dht.BootstrapPeers(dht.GetDefaultBootstrapPeerAddrInfos()...))
-			return kdht, err
-		}),
-	)
+		libp2p.ListenAddrStrings(listenAddrs...),
+	}
+	if !sw.Isolated {
+		opts = append(opts,
+			libp2p.NATPortMap(),         // ask the router to open a port (UPnP / NAT-PMP)
+			libp2p.EnableNATService(),   // help others learn if they're reachable
+			libp2p.EnableHolePunching(), // direct connections through home routers
+			libp2p.EnableRelay(),
+			libp2p.EnableAutoRelayWithPeerSource(peerSource), // relay fallback when hole punching fails
+		)
+	}
+	opts = append(opts, libp2p.Routing(func(h host.Host) (routing.PeerRouting, error) {
+		var err error
+		// kad-dht >= 0.43: New(host, options...) — the context argument was removed.
+		// Isolated CI mode gets no bootstrap peers and never bootstraps below.
+		bootstrap := dht.GetDefaultBootstrapPeerAddrInfos()
+		if sw.Isolated {
+			bootstrap = nil
+		}
+		kdht, err = dht.New(h, dht.Mode(dht.ModeAuto), dht.BootstrapPeers(bootstrap...))
+		return kdht, err
+	}))
+	h, err := libp2p.New(opts...)
 	if err != nil {
 		fail("start libp2p: %v", err)
 	}
@@ -1204,6 +1268,9 @@ func run(args []string) {
 		}()
 	}
 
+	if sw.Isolated {
+		n.logf("isolated CI test swarm: loopback only; public bootstrap, DHT discovery, mDNS, and relays disabled")
+	} else {
 	// Public bootstrap: join the libp2p DHT (used only for finding peers and relays).
 	var wg sync.WaitGroup
 	for _, ai := range dht.GetDefaultBootstrapPeerAddrInfos() {
@@ -1244,6 +1311,7 @@ func run(args []string) {
 	go n.coordinatorLoop(ctx, drouting.NewRoutingDiscovery(kdht), ns)
 	go n.pingLoop(ctx)
 	go n.relayLoop(ctx, drouting.NewRoutingDiscovery(kdht))
+	}
 
 	tick := time.NewTicker(60 * time.Second)
 	defer tick.Stop()
@@ -1352,8 +1420,16 @@ func main() {
 		fmt.Println(version)
 	case "init", "join":
 		// Kept so older scripts and installers don't break. An invite, if one is given, can still carry
-		// relay addresses; its key is ignored.
-		c, _ := loadSwarm()
+		// relay addresses; its key is ignored. In CI, loadSwarm fails closed unless isolated.
+		c, err := loadSwarm()
+		if err != nil {
+			fail("%v", err)
+		}
+		if c.Isolated {
+			loadIdentity()
+			fmt.Println("Isolated CI test swarm ready: public bootstrap disabled. Now run: swarmnet-mesh run")
+			return
+		}
 		if len(os.Args) > 2 {
 			if inv, err := decodeInvite(os.Args[2]); err == nil {
 				c.Bootstrap, c.Relays = inv.Bootstrap, inv.Relays
@@ -1365,6 +1441,9 @@ func main() {
 	case "run":
 		run(os.Args[2:])
 	case "relay":
+		if isCI(os.Getenv) {
+			fail("refusing to launch SwarmNet relay in CI: relays use public bootstrap/DHT")
+		}
 		runRelay(os.Args[2:])
 	case "add-relay":
 		if len(os.Args) < 3 {
@@ -1373,6 +1452,9 @@ func main() {
 		c, err := loadSwarm()
 		if err != nil {
 			fail("%v", err)
+		}
+		if c.Isolated {
+			fail("refusing to add a relay in isolated CI test mode")
 		}
 		if _, err := addrInfo(os.Args[2]); err != nil {
 			fail("that isn't a relay address with /p2p/<id> at the end: %v", err)

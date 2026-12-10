@@ -16,6 +16,7 @@ import webbrowser
 from pathlib import Path
 
 from .portal import PortalConfig, serve as serve_portal
+from .test_isolation import isolated_child_env, require_ci_isolation
 
 
 def mesh_executable(root: Path | None = None) -> Path:
@@ -42,6 +43,7 @@ def mesh_api_ready(mesh_api: str = "http://127.0.0.1:8472") -> bool:
 
 def run_client(invite: str | None = None, port: int = 8471, model: str = "swarmnet",
                open_browser: bool = True) -> None:
+    require_ci_isolation(launch="SwarmNet client mesh")
     exe = mesh_executable()
     if not exe.exists():
         raise SystemExit("The SwarmNet mesh is not built yet. Run setup again, then retry.")
@@ -49,14 +51,14 @@ def run_client(invite: str | None = None, port: int = 8471, model: str = "swarmn
     # One open swarm, no invite code. The optional argument is accepted only so older scripts keep
     # working; the mesh ignores any old private key and keeps only relay/bootstrap addresses.
     cmd = [str(exe), "join"] + ([invite] if invite else [])
-    result = subprocess.run(cmd, check=False)
+    result = subprocess.run(cmd, check=False, env=isolated_child_env(launch="SwarmNet client join"))
     if result.returncode != 0:
         raise SystemExit("SwarmNet could not prepare the mesh on this PC.")
 
     mesh_process = None
     if not mesh_api_ready():
         print("Starting the SwarmNet libp2p client...")
-        mesh_process = subprocess.Popen([str(exe), "run"])
+        mesh_process = subprocess.Popen([str(exe), "run"], env=isolated_child_env(launch="SwarmNet client mesh"))
         for _ in range(120):            # up to a minute; Windows can be slow to start it
             if mesh_api_ready():
                 break

@@ -34,6 +34,7 @@ REPO_SWARMNET = HERE if PACKAGED else HERE.parent / "swarmnet"
 sys.path.insert(0, str(REPO_SWARMNET))
 from swarmnet_core import installer as base  # noqa: E402  (shared helpers: torch, Go, mesh build)
 from swarmnet_core.installer import step, ok, warn, fail, run, ask  # noqa: E402
+from swarmnet_core.test_isolation import isolated_child_env, require_ci_isolation  # noqa: E402
 
 WIN = sys.platform == "win32"
 APP = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "SwarmNetChat"
@@ -196,7 +197,7 @@ def join_swarm(invite: str | None = None, yes: bool = False) -> None:
     if not MESH_EXE.exists():
         warn("No mesh program, so joining has to wait until setup is run again.")
         return
-    env = dict(os.environ, SWARMNET_HOME=str(DATA))
+    env = dict(isolated_child_env(launch="SwarmNet Chat installer join"), SWARMNET_HOME=str(DATA))
     cmd = [str(MESH_EXE), "join"] + ([invite.strip()] if invite and invite.strip() else [])
     r = subprocess.run(cmd, env=env, capture_output=True, text=True)
     if r.returncode != 0:
@@ -322,6 +323,7 @@ def main() -> None:
         fail("SwarmNet Chat is Windows-only for now. On Ubuntu, use the full SwarmNet setup.")
     if a.uninstall:
         return uninstall(a.yes)
+    require_ci_isolation(launch="SwarmNet Chat installer smoke")
 
     print("\n  SwarmNet Chat setup")
     print(DISCLOSURE)
@@ -340,6 +342,7 @@ def main() -> None:
     target, args = app_entry()
     step("Starting SwarmNet Chat")
     subprocess.Popen([str(target)] + ([str(APP / "chat_app.py")] if args else []), cwd=str(APP),
+                     env=isolated_child_env(launch="SwarmNet Chat installer launch"),
                      creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW)
     ok("the chat window opens in a moment; the icon by the clock has Pause and Quit")
     print("\n    To update later, run setup-chat.cmd again. To remove it: setup-chat.cmd --uninstall")

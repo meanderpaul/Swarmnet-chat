@@ -15,12 +15,15 @@ import sys
 import time
 from pathlib import Path
 
+from .test_isolation import isolated_child_env, require_ci_isolation
+
 HOME = Path(os.environ.get("SWARMNET_HOME", Path.home() / ".swarmnet"))
 CONFIG = HOME / "service.json"
 LOCK_PORT = 8479          # one supervisor per PC
 
 
 def run() -> None:
+    require_ci_isolation(launch="SwarmNet background service")
     lock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
         lock.bind(("127.0.0.1", LOCK_PORT))
@@ -52,7 +55,7 @@ def run() -> None:
                 log = open(HOME / "logs" / f"{name}.log", "ab")
                 log.write(f"\n==== {time.ctime()} starting {name} ====\n".encode())
                 log.flush()
-                procs[name] = subprocess.Popen(cmd, cwd=str(root), stdout=log, stderr=subprocess.STDOUT,
+                procs[name] = subprocess.Popen(cmd, cwd=str(root), env=isolated_child_env(launch=f"SwarmNet {name} service"), stdout=log, stderr=subprocess.STDOUT,
                                                creationflags=flags)
                 last_start[name] = time.time()
         time.sleep(2)

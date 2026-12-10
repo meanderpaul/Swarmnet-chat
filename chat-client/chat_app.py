@@ -49,6 +49,7 @@ for p in (RESOURCE, APP, APP.parent / "swarmnet"):
     if (p / "swarmnet_core").is_dir() and str(p) not in sys.path:
         sys.path.insert(0, str(p))
 CODE_ROOT = next((p for p in (RESOURCE, APP, APP.parent / "swarmnet") if (p / "swarmnet_core").is_dir()), APP)
+from swarmnet_core.test_isolation import isolated_child_env, require_ci_isolation
 # GPU libraries live outside the one-file executable: fresh installs use gpu-libs,
 # migrated installs may already have them in the old bundled Python or venv.
 for _gpu_lib in (APP / "gpu-libs", APP / "python" / "Lib" / "site-packages",
@@ -213,6 +214,8 @@ class MeshKeeper(threading.Thread):
 
     def should_start(self) -> bool:
         # One open swarm, no invite code and no swarm.json gate: a fresh PC joins by running the mesh.
+        # In CI this fails closed unless the ephemeral test-swarm contract is present.
+        require_ci_isolation(launch="SwarmNet Chat mesh")
         return self.exe().exists()
 
     @staticmethod
@@ -229,7 +232,7 @@ class MeshKeeper(threading.Thread):
                 log(f"mesh stopped (code {self.proc.returncode}); restarting in {delay:.0f}s")
                 self.proc = None
             if self.should_start() and self.proc is None and time.time() >= self.next_start_at:
-                env = dict(os.environ, SWARMNET_HOME=str(data_dir()))
+                env = dict(isolated_child_env(launch="SwarmNet Chat mesh"), SWARMNET_HOME=str(data_dir()))
                 self.proc = subprocess.Popen(
                     [str(self.exe()), "run", "--api", MESH_API, "--port", str(MESH_PORT), "--name", "chat"],
                     cwd=str(APP), env=env, stdout=open_log("mesh"), stderr=subprocess.STDOUT,
@@ -309,7 +312,7 @@ class GpuShare(threading.Thread):
     def start_node(self, coordinator: str) -> None:
         # This app runs the mesh itself (MeshKeeper), so the node agent uses that one and starts none.
         self.node_presence_only = self.presence_only()
-        env = dict(os.environ, SWARMNET_HOME=str(data_dir()), SWARMNET_OWNER=NODE_OWNER, SWARMNET_ROLE="chat",
+        env = dict(isolated_child_env(launch="SwarmNet Chat node agent"), SWARMNET_HOME=str(data_dir()), SWARMNET_OWNER=NODE_OWNER, SWARMNET_ROLE="chat",
                    SWARMNET_NO_CODE_UPDATES="1", PYTHONUNBUFFERED="1",
                    SWARMNET_PRESENCE_ONLY="1" if self.node_presence_only else "0",
                    SWARMNET_MESH_API="http://" + MESH_API, SWARMNET_MESH_EXTERNAL="1")
@@ -802,6 +805,9 @@ class App:
             self.quit()
 
     def run(self, background: bool) -> None:
+        # Background Chat was the runnervmadfh8 leak path. Abort before portal,
+        # updater, mesh, or node startup if CI isolation is missing.
+        require_ci_isolation(launch="SwarmNet Chat background" if background else "SwarmNet Chat")
         start_portal({"/api/app/update": self.update_view, "/api/app/node": self.node_view,
                       "/api/app/state": self.state_view, "/api/app/conversations": self.conversations_view},
                      {"/api/app/update/restart": self.update_restart,
@@ -858,6 +864,7 @@ def main() -> None:
     if "--quit" in sys.argv:
         tell_running("quit")
         return
+    require_ci_isolation(launch="SwarmNet Chat background" if background else "SwarmNet Chat")
     data_dir().mkdir(parents=True, exist_ok=True)
     os.environ["SWARMNET_HOME"] = str(data_dir())
     app = App()

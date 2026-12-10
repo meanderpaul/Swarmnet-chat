@@ -25,6 +25,9 @@ env:
   RELEASE_TAG: 'v0.10.3'
   LIBP2P: 'github.com/libp2p/go-libp2p@v0.52.0'
   KADDHT: 'github.com/libp2p/go-libp2p-kad-dht@v0.43.1'
+  # runnervmadfh8 regression guard: CI must never join the live public swarm.
+  SWARMNET_TEST_SWARM: '1'
+  SWARMNET_DISABLE_PUBLIC_BOOTSTRAP: '1'
 
 jobs:
   test:
@@ -39,6 +42,14 @@ jobs:
         with:
           go-version: 'stable'
           cache: false
+      - name: Create ephemeral isolated CI test swarm
+        shell: bash
+        run: |
+          id="ci-$(python -c 'import secrets; print(secrets.token_hex(16))')"
+          echo "::add-mask::$id"
+          echo "SWARMNET_TEST_SWARM_ID=$id" >> "$GITHUB_ENV"
+          test "$SWARMNET_TEST_SWARM" = '1'
+          test "$SWARMNET_DISABLE_PUBLIC_BOOTSTRAP" = '1'
       - name: Python tests
         run: |
           python -m pip install --upgrade pip pytest numpy
@@ -74,6 +85,13 @@ jobs:
         with:
           go-version: 'stable'
           cache: false
+      - name: Create ephemeral isolated CI test swarm
+        run: |
+          $id = 'ci-' + [Guid]::NewGuid().ToString('N')
+          Write-Host "::add-mask::$id"
+          "SWARMNET_TEST_SWARM_ID=$id" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          if ($env:SWARMNET_TEST_SWARM -ne '1') { throw 'CI test swarm flag missing' }
+          if ($env:SWARMNET_DISABLE_PUBLIC_BOOTSTRAP -ne '1') { throw 'CI public-bootstrap disable flag missing' }
 
       - name: Lay out isolated Chat package
         run: |
@@ -106,7 +124,7 @@ jobs:
             'chat_app.py','chat_update.py','chat_page.html','chat_window.py','chat_state.py',
             'chat_version.py','chat_installer.py','onefile_main.py','SwarmNetChat.spec','version_info.txt','SwarmNetChat.cs','swarmnet.py',
             'requirements-node.txt','requirements-node-amd.txt','build-flavor.txt',
-            'swarmnet_core\portal.py','swarmnet_core\roles.py','swarmnet_core\adapter.py','swarmnet_core\fsutil.py','swarmnet_core\node.py',
+            'swarmnet_core\portal.py','swarmnet_core\roles.py','swarmnet_core\adapter.py','swarmnet_core\fsutil.py','swarmnet_core\node.py','swarmnet_core\test_isolation.py',
             'swarmnet_core\trainer\diloco.py','swarmnet_core\trainer\merge.py',
             'swarmnet_core\trainer\wire.py','swarmnet_core\trainer\stage_trainer.py','assets\swarmnet.ico'
           )
@@ -159,6 +177,7 @@ jobs:
           if (-not $result.ok) { throw 'One-file self-test reported not ok' }
           if ($result.checks.version -ne '0.10.3') { throw 'One-file self-test version mismatch' }
           if ($result.checks.mesh_version -ne '0.5.0') { throw 'One-file embedded mesh version mismatch' }
+          if ($result.checks.ci_isolated -ne $true) { throw 'One-file self-test was not CI-isolated' }
           $install = Start-Process -FilePath dist\SwarmNetChat.exe -ArgumentList @('--install','--yes','--no-gpu','--no-launch','--no-shortcuts','--no-firewall','--install-dir',$testApp) -Wait -PassThru
           if ($install.ExitCode -ne 0) { throw 'One-file install smoke test failed' }
           foreach ($rel in @('SwarmNetChat.exe','bin\swarmnet-mesh.exe','build-flavor.txt','assets\swarmnet.ico')) {
@@ -217,6 +236,11 @@ jobs:
               }
               throw "Background Chat spawned console windows: $($details -join '; ')"
             }
+            $meshLog = Join-Path $backgroundApp 'data\logs\mesh.log'
+            $meshText = if (Test-Path $meshLog) { Get-Content $meshLog -Raw } else { '' }
+            if ($meshText -notmatch 'isolated CI test swarm: loopback only; public bootstrap, DHT discovery, mDNS, and relays disabled') { throw 'Background Chat smoke did not prove isolated CI test swarm in mesh.log' }
+            if ($meshText -match 'connected to the public libp2p network') { throw 'Background Chat smoke joined public libp2p bootstrap' }
+            Write-Host 'Background Chat smoke ran in isolated CI test swarm (public bootstrap disabled)'
             $quit = Start-Process -FilePath (Join-Path $backgroundApp 'SwarmNetChat.exe') -ArgumentList @('--quit') -Wait -PassThru
             Start-Sleep -Seconds 3
             $remaining = @(Get-Process SwarmNetChat -ErrorAction SilentlyContinue)
@@ -271,7 +295,7 @@ jobs:
               assert z.read('build-flavor.txt') == b'chat\n'
           required = {
               'build-flavor.txt', 'chat_window.py', 'chat_state.py', 'chat_version.py',
-              'swarmnet_core/roles.py', 'swarmnet_core/meshlink.py', 'swarmnet_core/node.py', 'swarmnet_core/fsutil.py',
+              'swarmnet_core/roles.py', 'swarmnet_core/meshlink.py', 'swarmnet_core/node.py', 'swarmnet_core/fsutil.py', 'swarmnet_core/test_isolation.py',
               'swarmnet_core/adapter.py', 'swarmnet_core/trainer/diloco.py',
               'swarmnet_core/trainer/merge.py', 'swarmnet_core/trainer/wire.py',
               'swarmnet_core/trainer/stage_trainer.py',

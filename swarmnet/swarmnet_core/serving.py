@@ -28,6 +28,8 @@ import time
 import urllib.request
 from pathlib import Path
 
+from .test_isolation import isolated_child_env
+
 ROOT = Path(os.environ.get("SWARMNET_CHAT_APP_DIR") or (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent.parent))
 WIN = sys.platform == "win32"
 SERVE_PORT = 11435
@@ -379,7 +381,7 @@ class Serving:
         log = open(self.log_dir / f"{name}.log", "ab")
         log.write(f"\n==== {time.ctime()} starting {name} ====\n".encode())
         log.flush()
-        return subprocess.Popen(cmd, cwd=str(ROOT), stdout=log, stderr=subprocess.STDOUT,
+        return subprocess.Popen(cmd, cwd=str(ROOT), env=isolated_child_env(launch=f"SwarmNet serving {name}"), stdout=log, stderr=subprocess.STDOUT,
                                 stdin=subprocess.DEVNULL, **_hidden())
 
     def _get(self, url: str, headers: dict | None = None) -> dict | None:

@@ -32,6 +32,7 @@ from .meshlink import MESH_API, MeshLink
 from .roles import own_role
 from .power import SleepGuard, read_power
 from .serving import Serving
+from .test_isolation import require_ci_isolation
 from .throttle import NodeSettings, Throttle, PAUSED
 
 HEARTBEAT_S = 2.0
@@ -131,6 +132,7 @@ def _raise_interrupt(*_):
 class Node:
     def __init__(self, coordinator: str, name: str, gpu_index: int = 0,
                  simulate: bool = False, sim_vram_gb: float = 8.0, mesh_link: bool = False):
+        require_ci_isolation(launch="SwarmNet node agent")
         # coordinator: the dashboard's address, or "mesh" to reach it only through the libp2p mesh
         # (a PC on another network). mesh_link: also fall back to the mesh when the address stops
         # answering. Both are the owner's choice, made at setup: this PC then shares over the internet.
