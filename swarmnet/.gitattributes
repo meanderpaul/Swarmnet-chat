@@ -1,0 +1,2 @@
+*.sh text eol=lf
+allow-firewall.cmd text eol=crlf
