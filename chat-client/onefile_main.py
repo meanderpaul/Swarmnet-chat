@@ -80,7 +80,7 @@ def stop_running(app: Path) -> None:
         pass
     pid = app / "data" / "app.pid"
     if pid.exists() and sys.platform == "win32":
-        subprocess.run(["taskkill", "/PID", pid.read_text().strip(), "/T", "/F"], capture_output=True)
+        subprocess.run(["taskkill", "/PID", pid.read_text().strip(), "/T", "/F"], capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
 
 
 def shortcuts(app: Path) -> None:
@@ -93,7 +93,7 @@ def shortcuts(app: Path) -> None:
           "foreach ($d in $dirs) { $l = $sh.CreateShortcut((Join-Path $d 'SwarmNet Chat.lnk')); "
           f"$l.TargetPath = '{exe}'; $l.Arguments = ''; $l.WorkingDirectory = '{app}'; "
           f"$l.IconLocation = '{icon}'; $l.Description = 'Chat with the SwarmNet model'; $l.Save() }}")
-    subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True)
+    subprocess.run(["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps], capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
     import winreg
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
         winreg.SetValueEx(k, "SwarmNetChat", 0, winreg.REG_SZ, f'"{exe}" --background')
@@ -110,7 +110,7 @@ def firewall(app: Path) -> None:
     rules.append(f'netsh advfirewall firewall add rule name="{FW_RULES[1]}" dir=in action=allow '
                  f'program="{mesh}" enable=yes profile=any')
     ps = "Start-Process cmd -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList '/c " + " & ".join(rules) + "'"
-    subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True)
+    subprocess.run(["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps], capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
 
 
 def nvidia() -> tuple[str, tuple[int, int] | None]:
@@ -121,9 +121,9 @@ def nvidia() -> tuple[str, tuple[int, int] | None]:
     if not smi:
         return "", None
     try:
-        out = subprocess.run([smi], capture_output=True, text=True, timeout=15).stdout
+        out = subprocess.run([smi], capture_output=True, text=True, timeout=15, creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0).stdout
         name = subprocess.run([smi, "--query-gpu=name", "--format=csv,noheader"],
-                              capture_output=True, text=True, timeout=15).stdout.strip().splitlines()
+                              capture_output=True, text=True, timeout=15, creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0).stdout.strip().splitlines()
         import re
         m = re.search(r"CUDA (?:UMD )?Version:\s*(\d+)\.(\d+)", out)
         return (name[0] if name else "NVIDIA GPU"), ((int(m.group(1)), int(m.group(2))) if m else None)
@@ -232,7 +232,7 @@ def install(app: Path, yes=False, no_gpu=False, launch=True, make_shortcuts=True
         shortcuts(app)
     if launch and FROZEN:
         subprocess.Popen([str(target)], cwd=str(app), env=dict(os.environ, SWARMNET_CHAT_APP_DIR=str(app)),
-                         creationflags=subprocess.DETACHED_PROCESS if sys.platform == "win32" else 0)
+                         creationflags=(subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW) if sys.platform == "win32" else 0)
     return 0
 
 
@@ -258,7 +258,7 @@ def uninstall(app: Path, yes=False) -> int:
             pass
         ps = ("foreach ($d in @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('Desktop'))) "
               "{ Remove-Item (Join-Path $d 'SwarmNet Chat.lnk') -ErrorAction SilentlyContinue }")
-        subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True)
+        subprocess.run(["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps], capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
     shutil.rmtree(app, ignore_errors=True)
     return 0
 
@@ -309,7 +309,7 @@ def apply_update(target: Path, open_window: bool = False) -> int:
     extract_runtime(app)
     subprocess.Popen([str(target)] + ([] if open_window else ["--background"]), cwd=str(app),
                      env=dict(os.environ, SWARMNET_CHAT_APP_DIR=str(app)),
-                     creationflags=subprocess.DETACHED_PROCESS if sys.platform == "win32" else 0)
+                     creationflags=(subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW) if sys.platform == "win32" else 0)
     return 0
 
 

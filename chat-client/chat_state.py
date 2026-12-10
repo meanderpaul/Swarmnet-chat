@@ -81,7 +81,14 @@ class ConversationStore:
 def _clip(value, limit=300):
     return str(value or "")[:limit]
 
-def rollout_from_network(network, updater=None):
+def _network_unavailable(node=None, network=None) -> bool:
+    node = node or {}
+    network = network or {}
+    return bool(network.get("error")) or node.get("state") in (
+        "waiting_for_coordinator", "incompatible", "node_error", "coordinator_unreachable")
+
+
+def rollout_from_network(network, updater=None, node=None):
     """Real rollout notice from coordinator serving/update/Graphify state or Chat updater."""
     network = network or {}
     serve = network.get("serve") if isinstance(network.get("serve"), dict) else {}
@@ -107,9 +114,11 @@ def rollout_from_network(network, updater=None):
         return {"available": True, "kind": "graphify", "version": _clip(graphify.get("snapshot") or graphify.get("version"), 80),
                 "changes": "Approved Graphify knowledge snapshot is available to the agent.",
                 "compatibility": CORE_COMPATIBILITY, "slowdown": "No slowdown is expected from the knowledge snapshot."}
+    if _network_unavailable(node, network):
+        return {"available": False, "text": "Rollout status is unavailable until a coordinator or signed aggregate answers."}
     return {"available": False, "text": "No rollout is currently reported by the coordinator."}
 
-def training_from_network(network):
+def training_from_network(network, node=None):
     """Real training progress from coordinator job metrics or signed public aggregate."""
     network = network or {}
     job = network.get("job") if isinstance(network.get("job"), dict) else {}
@@ -137,9 +146,12 @@ def training_from_network(network):
                 "training_nodes": public.get("training_nodes"), "nodes_online": public.get("nodes_online"),
                 "percent": None, "projected_range": "Step progress is reported by the coordinator when this Chat PC can reach it.",
                 "slowdown_warning": bool(public.get("training_nodes"))}
+    if _network_unavailable(node, network):
+        return {"available": False, "state": "unavailable",
+                "text": "Training status is unavailable until a coordinator or signed aggregate answers; retrying with backoff."}
     return {"available": False, "state": "none", "text": "No training job is currently reported by the coordinator or signed network aggregate."}
 
 def app_state(data_dir, node, updater, network=None):
     return {"chat_version": CHAT_VERSION, "compatibility": CORE_COMPATIBILITY,
-            "node": node, "update": updater, "rollout": rollout_from_network(network, updater),
-            "training": training_from_network(network)}
+            "node": node, "update": updater, "rollout": rollout_from_network(network, updater, node),
+            "training": training_from_network(network, node)}

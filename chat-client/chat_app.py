@@ -152,6 +152,9 @@ class MeshKeeper(threading.Thread):
         super().__init__(daemon=True, name="mesh")
         self.proc: subprocess.Popen | None = None
         self.stopping = False
+        self.failures = 0
+        self.next_start_at = 0.0
+        self.started_at = 0.0
 
     def exe(self) -> Path:
         return APP / "bin" / ("swarmnet-mesh.exe" if WIN else "swarmnet-mesh")
@@ -160,18 +163,28 @@ class MeshKeeper(threading.Thread):
         # One open swarm, no invite code and no swarm.json gate: a fresh PC joins by running the mesh.
         return self.exe().exists()
 
+    @staticmethod
+    def restart_delay(failures: int) -> float:
+        return min(60.0, 5.0 * (2 ** min(max(failures - 1, 0), 4))) if failures else 5.0
+
     def run(self) -> None:
         while not self.stopping:
-            if self.should_start() and (self.proc is None or self.proc.poll() is not None):
-                if self.proc is not None:
-                    log(f"mesh stopped (code {self.proc.returncode}); restarting")
+            if self.proc is not None and self.proc.poll() is not None:
+                ran = time.time() - self.started_at if self.started_at else 0
+                self.failures = 0 if ran >= 60 else self.failures + 1
+                delay = self.restart_delay(self.failures)
+                self.next_start_at = time.time() + delay
+                log(f"mesh stopped (code {self.proc.returncode}); restarting in {delay:.0f}s")
+                self.proc = None
+            if self.should_start() and self.proc is None and time.time() >= self.next_start_at:
                 env = dict(os.environ, SWARMNET_HOME=str(data_dir()))
                 self.proc = subprocess.Popen(
                     [str(self.exe()), "run", "--api", MESH_API, "--port", str(MESH_PORT), "--name", "chat"],
                     cwd=str(APP), env=env, stdout=open_log("mesh"), stderr=subprocess.STDOUT,
                     creationflags=hidden_flags())
+                self.started_at = time.time()
                 log("mesh started")
-            time.sleep(5)
+            time.sleep(2)
 
     def stop(self) -> None:
         self.stopping = True
@@ -365,15 +378,15 @@ class GpuShare(threading.Thread):
         cfg = load_cfg()
         if cfg.get("paused"):
             state, text = "paused", "Node: paused (chat-only presence may still heartbeat)"
-        elif conn.get("error") and "incompatible" in str(conn["error"]).lower():
-            state, text = "incompatible", f"Node: chat-only, incompatible ({conn['error']})"
+        elif conn.get("error") and any(x in str(conn["error"]).lower() for x in ("incompatible", "bad signature", "mesh signature")):
+            state, text = "incompatible", f"Node: waiting for coordinator ({conn['error']})"
         elif fresh and conn.get("state") == "connected":
             where = "over the internet" if conn.get("transport") == "mesh" else "on this network"
             kind = "chat-only" if conn.get("presence_only") else "GPU sharing"
             state, text = "connected", f"Node: connected {where} ({kind})"
         elif self.proc is not None and self.proc.poll() is None:
             state = "waiting_for_coordinator"
-            text = "Node: waiting for a coordinator to come online"
+            text = "Node: waiting for a coordinator to come online; retrying with backoff"
             if conn.get("error"):
                 text += f" ({conn['error']})"
         elif self.last_error:
@@ -631,7 +644,7 @@ class App:
         """
         now = time.time()
         cached = getattr(self, "_network_cache", None)
-        if cached and now - cached[0] < 10:
+        if cached and now - cached[0] < (60 if cached[1].get("error") else 30):
             return cached[1]
         result = {}
         coordinator = self.gpu.coordinator or load_cfg().get("coordinator", "")
@@ -703,6 +716,9 @@ class App:
 
     def quit(self, *_):
         log("quitting")
+        global _window_proc
+        stop_tree(_window_proc)
+        _window_proc = None
         self.gpu.stop()
         self.mesh.stop()
         if self.icon is not None:

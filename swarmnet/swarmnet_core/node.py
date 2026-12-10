@@ -191,6 +191,8 @@ class Node:
         self.last_heartbeat_error = ""
         self.lan_fail = 0                        # heartbeats in a row the dashboard's address didn't answer
         self.lan_probe_at = 0.0
+        self.heartbeat_failures = 0
+        self.next_heartbeat_at = 0.0
 
     # ---------- trainer process ----------
     def _start_trainer(self, assignment: dict) -> None:
@@ -356,7 +358,10 @@ class Node:
             hb["mesh_result"] = self.serving.result
         self._refresh_link()
         self.serving.tick_link(self.link is not None)
+        if time.time() < self.next_heartbeat_at:
+            return
         resp = self._post("/api/heartbeat", hb)
+        self._record_heartbeat_result(resp is not None)
         self._write_connection_status(resp is not None)
         if resp is None:
             self._log_sig = ()           # resend logs once the coordinator is reachable again
@@ -405,6 +410,26 @@ class Node:
         if resp.get("clear_exit"):
             self.last_exit = None
             self.evicted_key = None
+
+    @staticmethod
+    def heartbeat_backoff(failures: int) -> float:
+        """Seconds to wait after consecutive heartbeat failures, capped at one minute."""
+        if failures <= 0:
+            return HEARTBEAT_S
+        return min(60.0, HEARTBEAT_S * (2 ** min(failures, 5)))
+
+    def _record_heartbeat_result(self, ok: bool, now: float | None = None) -> float:
+        now = time.time() if now is None else now
+        if ok:
+            self.heartbeat_failures = 0
+            self.next_heartbeat_at = now + HEARTBEAT_S
+        else:
+            self.heartbeat_failures += 1
+            delay = self.heartbeat_backoff(self.heartbeat_failures)
+            # Small deterministic jitter spreads retries without spawning extra work.
+            delay += (self.heartbeat_failures % 3) * 0.25
+            self.next_heartbeat_at = now + delay
+        return self.next_heartbeat_at
 
     def _save_swarm_view(self, view) -> None:
         """Keep the coordinators-and-GPUs view the dashboard sent, so this PC's panel can show it even

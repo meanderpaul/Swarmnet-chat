@@ -68,7 +68,7 @@ DISCLOSURE = """
 
 def mesh_version(exe: Path) -> tuple[int, ...]:
     try:
-        out = subprocess.run([str(exe), "version"], capture_output=True, text=True, timeout=20).stdout.strip()
+        out = subprocess.run([str(exe), "version"], capture_output=True, text=True, timeout=20, creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0).stdout.strip()
         return tuple(int(x) for x in out.split()[0].split("."))
     except Exception:
         return (0,)
@@ -82,7 +82,7 @@ def stop_running_app() -> None:
         time.sleep(3)
     pid = DATA / "app.pid"
     if pid.exists():
-        subprocess.run(["taskkill", "/PID", pid.read_text().strip(), "/T", "/F"], capture_output=True)
+        subprocess.run(["taskkill", "/PID", pid.read_text().strip(), "/T", "/F"], capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
 
 
 # ---------------------------------------------------------------- steps
@@ -340,7 +340,7 @@ def main() -> None:
     target, args = app_entry()
     step("Starting SwarmNet Chat")
     subprocess.Popen([str(target)] + ([str(APP / "chat_app.py")] if args else []), cwd=str(APP),
-                     creationflags=subprocess.DETACHED_PROCESS)
+                     creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW)
     ok("the chat window opens in a moment; the icon by the clock has Pause and Quit")
     print("\n    To update later, run setup-chat.cmd again. To remove it: setup-chat.cmd --uninstall")
 

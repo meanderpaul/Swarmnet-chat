@@ -181,13 +181,40 @@ jobs:
           $stdinFile = Join-Path $env:RUNNER_TEMP 'swarmnetchat-cmd-stdin.txt'
           Set-Content -Path $stdinFile -Value '' -Encoding ascii
           $installCmd = Join-Path $fallback 'Install SwarmNet Chat.cmd'
-          $cmdInstall = Start-Process -FilePath cmd.exe -ArgumentList @('/c', "`"$installCmd`" --yes --no-gpu --no-launch --no-shortcuts --no-firewall --install-dir `"$cmdTarget`"") -WorkingDirectory $env:RUNNER_TEMP -RedirectStandardInput $stdinFile -Wait -PassThru
-          if ($cmdInstall.ExitCode -ne 0) { throw 'Fallback Install SwarmNet Chat.cmd smoke test failed' }
+          $cmdOut = Join-Path $env:RUNNER_TEMP 'swarmnetchat-cmd-install.out'
+          $cmdErr = Join-Path $env:RUNNER_TEMP 'swarmnetchat-cmd-install.err'
+          $cmdInstall = Start-Process -FilePath $installCmd -ArgumentList @('--yes','--no-gpu','--no-launch','--no-shortcuts','--no-firewall','--install-dir',$cmdTarget) -WorkingDirectory $env:RUNNER_TEMP -RedirectStandardInput $stdinFile -RedirectStandardOutput $cmdOut -RedirectStandardError $cmdErr -Wait -PassThru
+          Get-Content $cmdOut -ErrorAction SilentlyContinue | Write-Host
+          Get-Content $cmdErr -ErrorAction SilentlyContinue | Write-Host
+          if ($cmdInstall.ExitCode -ne 0) { throw "Fallback Install SwarmNet Chat.cmd smoke test failed with exit $($cmdInstall.ExitCode)" }
           if (-not (Test-Path (Join-Path $cmdTarget 'SwarmNetChat.exe'))) { throw 'Fallback cmd install did not install SwarmNetChat.exe' }
           $uninstallCmd = Join-Path $fallback 'Uninstall SwarmNet Chat.cmd'
-          $cmdUninstall = Start-Process -FilePath cmd.exe -ArgumentList @('/c', "`"$uninstallCmd`" --yes --install-dir `"$cmdTarget`"") -WorkingDirectory $env:RUNNER_TEMP -RedirectStandardInput $stdinFile -Wait -PassThru
-          if ($cmdUninstall.ExitCode -ne 0) { throw 'Fallback Uninstall SwarmNet Chat.cmd smoke test failed' }
+          $cmdUninstall = Start-Process -FilePath $uninstallCmd -ArgumentList @('--yes','--install-dir',$cmdTarget) -WorkingDirectory $env:RUNNER_TEMP -RedirectStandardInput $stdinFile -RedirectStandardOutput $cmdOut -RedirectStandardError $cmdErr -Wait -PassThru
+          Get-Content $cmdOut -ErrorAction SilentlyContinue | Write-Host
+          Get-Content $cmdErr -ErrorAction SilentlyContinue | Write-Host
+          if ($cmdUninstall.ExitCode -ne 0) { throw "Fallback Uninstall SwarmNet Chat.cmd smoke test failed with exit $($cmdUninstall.ExitCode)" }
           if (Test-Path $cmdTarget) { throw 'Fallback cmd uninstall left the app folder behind' }
+          $backgroundApp = Join-Path $env:RUNNER_TEMP 'SwarmNetChat-background-test'
+          $backgroundInstall = Start-Process -FilePath dist\SwarmNetChat.exe -ArgumentList @('--install','--yes','--no-gpu','--no-launch','--no-shortcuts','--no-firewall','--install-dir',$backgroundApp) -Wait -PassThru
+          if ($backgroundInstall.ExitCode -ne 0) { throw 'Background test install failed' }
+          $env:SWARMNET_CHAT_APP_DIR = $backgroundApp
+          $env:SWARMNET_CHAT_DATA = Join-Path $backgroundApp 'data'
+          $background = Start-Process -FilePath (Join-Path $backgroundApp 'SwarmNetChat.exe') -ArgumentList @('--background') -PassThru
+          try {
+            Start-Sleep -Seconds 8
+            $chatProcesses = @(Get-Process SwarmNetChat -ErrorAction SilentlyContinue)
+            $consoleProcesses = @(Get-Process cmd,powershell,conhost -ErrorAction SilentlyContinue | Where-Object { $_.StartTime -gt $background.StartTime })
+            Write-Host "Background Chat processes: $($chatProcesses.Count); new console processes: $($consoleProcesses.Count)"
+            if ($chatProcesses.Count -gt 4) { throw "Background Chat spawned too many SwarmNetChat processes: $($chatProcesses.Count)" }
+            if ($consoleProcesses.Count -gt 0) { throw "Background Chat spawned console windows: $($consoleProcesses.ProcessName -join ', ')" }
+            $quit = Start-Process -FilePath (Join-Path $backgroundApp 'SwarmNetChat.exe') -ArgumentList @('--quit') -Wait -PassThru
+            Start-Sleep -Seconds 3
+            $remaining = @(Get-Process SwarmNetChat -ErrorAction SilentlyContinue)
+            if ($remaining.Count -gt 0) { throw "Quit left SwarmNetChat processes behind: $($remaining.Count)" }
+          } finally {
+            Get-Process SwarmNetChat -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            Get-Process swarmnet-mesh -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          }
           $ready = Join-Path $testApp 'data\logs\window-ready.json'
           Remove-Item $ready -Force -ErrorAction SilentlyContinue
           $env:SWARMNET_CHAT_APP_DIR = $testApp

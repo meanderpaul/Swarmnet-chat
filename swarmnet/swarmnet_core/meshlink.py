@@ -91,6 +91,22 @@ def read_token(home: Path) -> str:
 
 
 # ---------------------------------------------------------------- the PC that joins (node agent)
+def friendly_mesh_error(raw: str) -> str:
+    """Plain status reason for mesh heartbeat failures, without hiding the raw cause from logs."""
+    text = str(raw or "").strip()
+    low = text.lower()
+    if "bad signature" in low:
+        return ("coordinator rejected this PC's mesh signature; Chat and the dashboard may be on "
+                "incompatible swarm keys or versions. Update both, then restart Chat.")
+    if "no coordinator" in low or "not found" in low:
+        return "no coordinator found yet; retrying with backoff"
+    if "clock differs" in low:
+        return "coordinator rejected the heartbeat because this PC clock differs by more than 2 minutes"
+    if "too many requests" in low:
+        return "coordinator asked this PC to slow down; retrying with backoff"
+    return text
+
+
 class MeshLink:
     """The node agent's way to the dashboard through the local mesh program."""
 
@@ -199,7 +215,8 @@ class MeshLink:
             self.last_error = ""
             return data if isinstance(data, dict) else None
         except urllib.error.HTTPError as e:
-            self.last_error = (e.read(300) or b"").decode("utf-8", "replace").strip() or f"HTTP {e.code}"
+            raw_error = (e.read(300) or b"").decode("utf-8", "replace").strip() or f"HTTP {e.code}"
+            self.last_error = friendly_mesh_error(raw_error)
         except Exception as e:
             self.last_error = str(e)
         if time.time() - self._warned > 60:

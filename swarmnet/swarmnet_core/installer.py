@@ -120,7 +120,7 @@ def tailscale_ip() -> str:
     if not exe:
         return ""
     try:
-        out = subprocess.run([exe, "ip", "-4"], capture_output=True, text=True, timeout=5).stdout.split()
+        out = subprocess.run([exe, "ip", "-4"], capture_output=True, text=True, timeout=5, creationflags=subprocess.CREATE_NO_WINDOW if WIN else 0).stdout.split()
         return out[0] if out and out[0].startswith("100.") else ""
     except (OSError, subprocess.SubprocessError):
         return ""
@@ -146,9 +146,9 @@ def nvidia() -> tuple[str, tuple[int, int] | None]:
     if not smi:
         return "", None
     try:
-        out = subprocess.run([smi], capture_output=True, text=True, timeout=15).stdout
+        out = subprocess.run([smi], capture_output=True, text=True, timeout=15, creationflags=subprocess.CREATE_NO_WINDOW if WIN else 0).stdout
         name = subprocess.run([smi, "--query-gpu=name,memory.total", "--format=csv,noheader"],
-                              capture_output=True, text=True, timeout=15).stdout.strip().splitlines()
+                              capture_output=True, text=True, timeout=15, creationflags=subprocess.CREATE_NO_WINDOW if WIN else 0).stdout.strip().splitlines()
         m = re.search(r"CUDA (?:UMD )?Version:\s*(\d+)\.(\d+)", out)
         return (name[0] if name else "NVIDIA GPU"), ((int(m.group(1)), int(m.group(2))) if m else None)
     except Exception:

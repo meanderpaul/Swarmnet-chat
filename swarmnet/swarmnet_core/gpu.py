@@ -13,6 +13,14 @@ from dataclasses import dataclass, field
 
 from .gpu_capability import GpuCapability, capability_for
 
+def _hidden_kwargs() -> dict:
+    """Console probes must never flash CMD windows from the windowed Chat app."""
+    return {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+
+
+def _run_hidden(cmd, **kwargs):
+    return subprocess.run(cmd, **kwargs, **_hidden_kwargs())
+
 
 @dataclass
 class GpuProcess:
@@ -86,16 +94,25 @@ class NvmlMonitor(GpuMonitor):
 class SmiMonitor(GpuMonitor):
     def __init__(self, index: int = 0):
         self.index = index
+        self._cached: tuple[float, GpuReading | None] = (0.0, None)
 
     def read(self) -> GpuReading | None:
+        now = time.time()
+        if now - self._cached[0] < 5:
+            return self._cached[1]
+        reading = self._read_once()
+        self._cached = (now, reading)
+        return reading
+
+    def _read_once(self) -> GpuReading | None:
         q = "name,memory.total,memory.used,utilization.gpu,temperature.gpu,power.draw"
         try:
-            out = subprocess.run(["nvidia-smi", f"--id={self.index}", f"--query-gpu={q}",
+            out = _run_hidden(["nvidia-smi", f"--id={self.index}", f"--query-gpu={q}",
                                   "--format=csv,noheader,nounits"],
                                  capture_output=True, text=True, timeout=5).stdout.strip()
             name, total, used, util, temp, power = [x.strip() for x in out.split(",")]
             procs = []
-            pout = subprocess.run(["nvidia-smi", f"--id={self.index}",
+            pout = _run_hidden(["nvidia-smi", f"--id={self.index}",
                                    "--query-compute-apps=pid,process_name,used_memory",
                                    "--format=csv,noheader,nounits"],
                                   capture_output=True, text=True, timeout=5).stdout
@@ -291,7 +308,7 @@ class AmdSmiMonitor(GpuMonitor):
                          "--showuse", "--showtemp", "--showpower", "--showpids", "--json"])
         for cmd in commands:
             try:
-                out = subprocess.run(cmd, capture_output=True, text=True, timeout=8).stdout
+                out = _run_hidden(cmd, capture_output=True, text=True, timeout=8).stdout
                 reading = parse_amd_smi_json(out, self.index)
                 if reading and (reading.total_mb or reading.name != "AMD GPU"):
                     return reading
@@ -305,14 +322,23 @@ class WindowsAmdMonitor(GpuMonitor):
 
     def __init__(self, index: int = 0):
         self.index = index
+        self._cached: tuple[float, GpuReading | None] = (0.0, None)
         if platform.system() != "Windows":
             raise RuntimeError("Windows only")
 
     def read(self) -> GpuReading | None:
+        now = time.time()
+        if now - self._cached[0] < 30:
+            return self._cached[1]
+        reading = self._read_once()
+        self._cached = (now, reading)
+        return reading
+
+    def _read_once(self) -> GpuReading | None:
         script = ("Get-CimInstance Win32_VideoController | "
                   "Select-Object Name,AdapterRAM | ConvertTo-Json -Compress")
         try:
-            out = subprocess.run(["powershell", "-NoProfile", "-Command", script],
+            out = _run_hidden(["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", script],
                                  capture_output=True, text=True, timeout=8).stdout
             return parse_windows_amd_adapters(out, self.index)
         except Exception:
