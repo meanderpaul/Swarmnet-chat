@@ -307,6 +307,223 @@ def quit_running(timeout: float = 15) -> int:
     return 1
 
 
+def _powershell_text(script: str, timeout: int = 15) -> str:
+    if sys.platform != "win32":
+        return ""
+    try:
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", script],
+            capture_output=True, text=True, timeout=timeout,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        return result.stdout or ""
+    except Exception:
+        return ""
+
+
+def _exe_dir_from_command(command: str) -> Path | None:
+    command = (command or "").strip()
+    if not command:
+        return None
+    if command.startswith('"'):
+        end = command.find('"', 1)
+        exe = command[1:end] if end > 1 else command.strip('"')
+    else:
+        exe = command.split()[0]
+    path = Path(exe)
+    return path.parent if path.name.lower() == "swarmnetchat.exe" else None
+
+
+def known_install_locations(app: Path) -> list[Path]:
+    """Find SwarmNet-owned install roots that can keep a broken build alive.
+
+    Paul's 0.11.0 test proved clean overlay of the default install folder was
+    not enough: manual uninstall was required. Plausible persistence paths are
+    an old shortcut or Run entry pointing at an extracted fallback folder, a
+    second install root, a still-running old tray/window process holding the
+    single-instance port or exe lock, stale bytecode, and staged update files.
+    Repair therefore checks the canonical app folder, the current exe folder,
+    the working folder, the Run key, and the known SwarmNet Chat shortcuts.
+    """
+    candidates: list[Path] = [app, DEFAULT_APP, Path(sys.executable).resolve().parent, Path.cwd()]
+    env_app = os.environ.get("SWARMNET_CHAT_APP_DIR")
+    if env_app:
+        candidates.append(Path(env_app))
+    if sys.platform == "win32":
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+                value, _ = winreg.QueryValueEx(key, "SwarmNetChat")
+                found = _exe_dir_from_command(str(value))
+                if found:
+                    candidates.append(found)
+        except OSError:
+            pass
+        script = (
+            "$sh = New-Object -ComObject WScript.Shell; "
+            "$dirs = @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('Desktop')); "
+            "foreach ($d in $dirs) { $p = Join-Path $d 'SwarmNet Chat.lnk'; "
+            "if (Test-Path $p) { $l = $sh.CreateShortcut($p); Write-Output $l.TargetPath } }"
+        )
+        for line in _powershell_text(script).splitlines():
+            found = _exe_dir_from_command(line.strip())
+            if found:
+                candidates.append(found)
+    locations: list[Path] = []
+    seen: set[str] = set()
+    resource = _resolved(RESOURCE)
+    for candidate in candidates:
+        try:
+            root = _resolved(candidate)
+        except Exception:
+            continue
+        key = str(root).lower()
+        if key in seen or root == resource or "_mei" in root.name.lower():
+            continue
+        # Only repair folders that look like SwarmNet Chat roots. This avoids
+        # touching a random current directory that happens to contain a file
+        # with a similar name.
+        markers = ("SwarmNetChat.exe", "chat_update.py", "chat_app.py", "data", "build-flavor.txt")
+        if root != _resolved(app) and not any((root / marker).exists() for marker in markers):
+            continue
+        seen.add(key)
+        locations.append(root)
+    return locations
+
+
+def stop_owned_processes(locations: list[Path]) -> dict:
+    """Stop only SwarmNet-owned processes before repair or exe replacement."""
+    report = {"quit_port": quit_running(timeout=5), "killed": []}
+    if sys.platform != "win32":
+        return report
+    current = os.getpid()
+    pids: set[int] = set()
+    for root in locations:
+        pid_file = root / "data" / "app.pid"
+        try:
+            pid = int(pid_file.read_text().strip())
+            if pid != current:
+                pids.add(pid)
+        except (OSError, ValueError):
+            pass
+    roots = [str(root).replace("'", "''") for root in locations]
+    root_checks = " -or ".join(
+        f"($_.ExecutablePath -and $_.ExecutablePath.StartsWith('{root}', [System.StringComparison]::OrdinalIgnoreCase)) -or ($_.CommandLine -and $_.CommandLine.IndexOf('{root}', [System.StringComparison]::OrdinalIgnoreCase) -ge 0)"
+        for root in roots
+    ) or "$false"
+    script = (
+        "Get-CimInstance Win32_Process | Where-Object { "
+        "$_.Name -in @('SwarmNetChat.exe','swarmnet-mesh.exe','pythonw.exe','python.exe') -and "
+        f"({root_checks}) }} | ForEach-Object {{ $_.ProcessId }}"
+    )
+    for line in _powershell_text(script).splitlines():
+        try:
+            pid = int(line.strip())
+        except ValueError:
+            continue
+        if pid != current:
+            pids.add(pid)
+    for pid in sorted(pids):
+        try:
+            result = subprocess.run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                capture_output=True, text=True, timeout=15,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+            if result.returncode == 0:
+                report["killed"].append(pid)
+        except Exception:
+            pass
+    if pids:
+        time.sleep(1)
+    return report
+
+
+def _force_quarantine_leftovers(root: Path) -> list[str]:
+    moved: list[str] = []
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    quarantine = root / "data" / "quarantine" / f"forced-stale-{stamp}-{os.getpid()}"
+    for name in (*STALE_PROGRAM_FILES, *STALE_PROGRAM_DIRS):
+        src = root / name
+        if not src.exists() and not src.is_symlink():
+            continue
+        try:
+            quarantine.mkdir(parents=True, exist_ok=True)
+            dst = quarantine / name
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(src), str(dst))
+            moved.append(name)
+        except OSError:
+            try:
+                src.rename(src.with_name(src.name + f".stale-{os.getpid()}"))
+                moved.append(name)
+            except OSError:
+                pass
+    return moved
+
+
+def repair_known_installs(app: Path) -> dict:
+    """Repair broken installs before importing Chat modules from disk.
+
+    This runs in the one-file entry point, before chat_app/chat_window import.
+    It stops SwarmNet-owned processes, quarantines stale program files and
+    bytecode in every known install root, removes staged update executables
+    that could relaunch an old build, and verifies no stale chat_update.py is
+    left beside an executable. Conversations, settings, identity, enrollment,
+    checkpoints, GPU libraries, and unknown files are preserved.
+    """
+    locations = known_install_locations(app)
+    report = {"locations": [str(p) for p in locations],
+              "processes": stop_owned_processes(locations), "roots": []}
+    current_exe = _resolved(sys.executable) if FROZEN else None
+    for root in locations:
+        root.mkdir(parents=True, exist_ok=True)
+        cleanup = quarantine_stale_program_files(root)
+        forced = _force_quarantine_leftovers(root)
+        staged = []
+        for name in ("SwarmNetChat.update-staged.exe", "SwarmNetChat.new.exe",
+                     "SwarmNetChat.update.tmp.exe"):
+            path = root / name
+            if path.exists() and _resolved(path) != current_exe:
+                try:
+                    quarantine = root / "data" / "quarantine" / f"staged-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+                    quarantine.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(path), str(quarantine / name))
+                    staged.append(name)
+                except OSError:
+                    pass
+        remaining = [name for name in (*STALE_PROGRAM_FILES, *STALE_PROGRAM_DIRS)
+                     if (root / name).exists() or (root / name).is_symlink()]
+        report["roots"].append({"root": str(root), "moved": cleanup["moved"],
+                                "forced": forced, "staged": staged,
+                                "failed": cleanup["failed"], "remaining": remaining})
+    return report
+
+
+def replace_exe_with_current(target: Path) -> None:
+    current = Path(sys.executable).resolve()
+    if not FROZEN or current == target.resolve():
+        return
+    tmp = target.parent / "SwarmNetChat.new.exe"
+    shutil.copy2(current, tmp)
+    for attempt in range(30):
+        try:
+            tmp.replace(target)
+            return
+        except OSError:
+            if attempt == 10 and target.exists():
+                # Windows often allows renaming a running executable even when
+                # replacing it is locked. Move the old build aside, then put
+                # the new build at the canonical path.
+                old = target.with_name(f"SwarmNetChat.old-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}.exe")
+                try:
+                    target.rename(old)
+                except OSError:
+                    pass
+            time.sleep(1)
+    raise OSError(f"could not replace locked SwarmNetChat.exe at {target}")
+
+
 def shortcuts(app: Path) -> None:
     if sys.platform != "win32":
         return
@@ -438,14 +655,10 @@ def install(app: Path, yes=False, no_gpu=False, launch=True, make_shortcuts=True
     require_isolation("SwarmNet Chat installer smoke")
     if not yes and not confirm_install():
         return 1
-    stop_running(app)
+    repair_known_installs(app)
     app.mkdir(parents=True, exist_ok=True)
     target = app / "SwarmNetChat.exe"
-    current = Path(sys.executable).resolve()
-    if FROZEN and current != target.resolve():
-        tmp = app / "SwarmNetChat.new.exe"
-        shutil.copy2(current, tmp)
-        tmp.replace(target)
+    replace_exe_with_current(target)
     extract_runtime(app)
     set_runtime_env(app)
     gpu_share = False if no_gpu else install_gpu(app)
@@ -453,7 +666,10 @@ def install(app: Path, yes=False, no_gpu=False, launch=True, make_shortcuts=True
     join_swarm(app)
     if make_firewall:
         firewall(app)
-    if make_shortcuts:
+    existing_shortcut = False
+    if sys.platform == 'win32':
+        existing_shortcut = bool(_powershell_text("$dirs=@([Environment]::GetFolderPath('Programs'),[Environment]::GetFolderPath('Desktop')); foreach($d in $dirs){ if(Test-Path (Join-Path $d 'SwarmNet Chat.lnk')){ Write-Output 'yes' } }").strip())
+    if make_shortcuts or existing_shortcut:
         shortcuts(app)
     if launch and FROZEN:
         subprocess.Popen([str(target)], cwd=str(app), env=dict(require_isolation("SwarmNet Chat installer launch"), SWARMNET_CHAT_APP_DIR=str(app)),
@@ -506,6 +722,12 @@ def self_test(app: Path) -> int:
     import tkinter as tk
     root = tk.Tk(); root.withdraw(); root.update_idletasks(); root.destroy()
     checks["tk"] = True
+    from PyQt6.QtWebEngineWidgets import QWebEngineView  # noqa: F401
+    from PyQt6.QtWebEngineCore import QWebEnginePage  # noqa: F401
+    checks["pyqt_webengine"] = True
+    page_text = resource('chat_page.html').read_text(encoding='utf-8') if resource('chat_page.html').exists() else ''
+    checks["drawer"] = all(marker in page_text for marker in ('menuButton','drawer','conversationList','drawerDetails'))
+    checks["repair"] = callable(repair_known_installs)
     import pystray  # noqa: F401
     import PIL  # noqa: F401
     import numpy  # noqa: F401
@@ -519,7 +741,8 @@ def self_test(app: Path) -> int:
                                if p.name in ("dashboard.html", "coordinator.py", "panel.py")]
     ok = (checks["flavor"] == "chat" and checks["mesh_exists"] and checks["tk"]
           and checks["imports"] and checks["page"] and not checks["desktop_files"]
-          and checks["updater_on_state_change"]
+          and checks["updater_on_state_change"] and checks.get("pyqt_webengine")
+          and checks.get("drawer") and checks.get("repair")
           and checks["ci_isolated"] is not False)
     print(json.dumps({"ok": ok, "checks": checks}, indent=1))
     return 0 if ok else 1
@@ -529,7 +752,7 @@ def apply_update(target: Path, open_window: bool = False) -> int:
     """Run from the staged new exe: replace the installed exe, then launch it."""
     time.sleep(4)
     app = target.parent
-    stop_running(app)
+    repair_known_installs(app)
     current = Path(sys.executable).resolve()
     for _ in range(60):
         try:

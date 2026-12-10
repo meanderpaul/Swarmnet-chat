@@ -10,8 +10,8 @@ using System.Windows.Forms;
 [assembly: System.Reflection.AssemblyTitle("SwarmNet Chat")]
 [assembly: System.Reflection.AssemblyProduct("SwarmNet Chat")]
 [assembly: System.Reflection.AssemblyDescription("Chat with the SwarmNet model")]
-[assembly: System.Reflection.AssemblyVersion("0.10.4.0")]
-[assembly: System.Reflection.AssemblyFileVersion("0.10.4.0")]
+[assembly: System.Reflection.AssemblyVersion("0.11.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.11.0.0")]
 
 static class SwarmNetChatLauncher
 {

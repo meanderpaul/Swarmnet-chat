@@ -788,9 +788,30 @@ class App:
         self._network_cache = (now, result)
         return result
 
+    def own_pc_view(self) -> dict:
+        cfg = load_cfg()
+        gpu_share = bool(cfg.get("gpu_share"))
+        paused = bool(cfg.get("paused"))
+        if not gpu_share:
+            text = "This PC is chat-only for training. GPU sharing is off."
+        elif paused:
+            text = "GPU sharing is paused on this PC. Chat presence can still heartbeat."
+        elif self.gpu.presence_only():
+            text = "GPU sharing is on, but this PC is currently chat-only for training."
+        else:
+            text = "GPU sharing is on for this PC."
+        return {"gpu_share": gpu_share, "paused": paused,
+                "presence_only": self.gpu.presence_only(), "text": text}
+
+    def gpu_toggle(self, _body: dict | None = None) -> dict:
+        if not load_cfg().get("gpu_share"):
+            return {"ok": False, "error": "GPU sharing is off on this PC", "own_pc": self.own_pc_view()}
+        self.toggle_pause()
+        return {"ok": True, "own_pc": self.own_pc_view(), "node": self.node_view()}
+
     def state_view(self) -> dict:
         from chat_state import app_state
-        return app_state(data_dir(), self.node_view(), self.update_view(), self.network_view())
+        return app_state(data_dir(), self.node_view(), self.update_view(), self.network_view(), self.own_pc_view())
 
     def conversations_view(self, query: str = "") -> dict:
         return {"conversations": self.conversations.list(query)}
@@ -879,7 +900,8 @@ class App:
                       "/api/app/conversations": self.conversation_create,
                       "/api/app/conversations/save": self.conversation_save,
                       "/api/app/conversations/rename": self.conversation_rename,
-                      "/api/app/conversations/split": self.conversation_split})
+                      "/api/app/conversations/split": self.conversation_split,
+                      "/api/app/gpu/toggle": self.gpu_toggle})
         self.updater.start()
         if not background:
             # The window is independent of mesh, node agent, and coordinator.

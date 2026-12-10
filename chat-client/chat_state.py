@@ -167,7 +167,22 @@ def status_state(node=None, network=None) -> str:
     return "STARTING"
 
 
-def app_state(data_dir, node, updater, network=None):
+def agent_from_network(network=None, node=None):
+    network = network or {}
+    serve = network.get("serve") if isinstance(network.get("serve"), dict) else {}
+    public = network.get("public") if isinstance(network.get("public"), dict) else {}
+    serving = bool(serve.get("serving") or serve.get("model") or public.get("serving"))
+    model = _clip(serve.get("model"), 120)
+    if serving:
+        text = "An agent is being served" + (f" ({model})" if model else "") + " and can answer."
+    elif node and node.get("state") == "connected":
+        text = "Connected, but no agent is being served yet. Start serving on a SwarmNet PC, then try again."
+    else:
+        text = "No agent is being served yet."
+    return {"available": serving, "serving": serving, "model": model, "text": text}
+
+
+def app_state(data_dir, node, updater, network=None, own_pc=None):
     state = status_state(node, network)
     rollout = rollout_from_network(network, updater, node)
     training = training_from_network(network, node)
@@ -176,4 +191,5 @@ def app_state(data_dir, node, updater, network=None):
         training = {"available": False, "state": "unavailable",
                     "text": "Training status is unavailable until a coordinator or signed aggregate answers; retrying with backoff."}
     return {"chat_version": CHAT_VERSION, "compatibility": CORE_COMPATIBILITY, "status_state": state,
-            "node": node, "update": updater, "rollout": rollout, "training": training}
+            "node": node, "update": updater, "rollout": rollout, "training": training,
+            "agent": agent_from_network(network, node), "own_pc": own_pc or {}}

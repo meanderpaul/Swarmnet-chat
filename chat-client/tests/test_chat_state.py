@@ -20,7 +20,7 @@ def test_real_network_rollout_and_training(tmp_path):
                       "metrics":[{"t":100,"step":10,"loss":2.0},{"t":160,"step":20,"loss":1.5}],"best_loss":1.5},
                "serve":{"serving":True,"model":"Qwen/Qwen3-8B","adapter":"merged-adapter"}}
     state = app_state(tmp_path, {"state":"connected"}, {"ready":False}, network)
-    assert state["chat_version"] == "0.10.4"
+    assert state["chat_version"] == "0.11.0"
     assert state["rollout"]["available"] and "merged-adapter" in state["rollout"]["changes"]
     assert state["training"]["percent"] == 20.0
     assert "minutes remaining" in state["training"]["projected_range"]
@@ -36,4 +36,5 @@ def test_native_window_no_edge_or_webview():
     app = (root / "chat_app.py").read_text()
     window = (root / "chat_window.py").read_text()
     assert "msedge" not in app.lower() and "webbrowser" not in app
-    assert "tkinter" in window and "WebView2" in window  # documented exclusion
+    assert "QWebEngineView" in window and "not Microsoft Edge" in window and "not WebView2" in window
+    assert "tkinter" not in window

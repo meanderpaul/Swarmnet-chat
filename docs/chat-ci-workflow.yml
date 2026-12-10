@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish the v0.10.4 GitHub Release after CI passes
+        description: Publish the v0.11.0 GitHub Release after CI passes
         required: false
         default: false
         type: boolean
@@ -23,8 +23,8 @@ concurrency:
   cancel-in-progress: ${{ github.ref_type != 'tag' && !(github.event_name == 'workflow_dispatch' && inputs.publish) }}
 
 env:
-  CHAT_VERSION: '0.10.4'
-  RELEASE_TAG: 'v0.10.4'
+  CHAT_VERSION: '0.11.0'
+  RELEASE_TAG: 'v0.11.0'
   LIBP2P: 'github.com/libp2p/go-libp2p@v0.52.0'
   KADDHT: 'github.com/libp2p/go-libp2p-kad-dht@v0.43.1'
   # runnervmadfh8 regression guard: CI must never join the live public swarm.
@@ -60,7 +60,7 @@ jobs:
           test "$SWARMNET_DISABLE_PUBLIC_BOOTSTRAP" = '1'
       - name: Python tests
         run: |
-          python -m pip install pytest numpy
+          python -m pip install pytest numpy 'PyQt6>=6.7' 'PyQt6-WebEngine>=6.7'
           python -m pytest -q chat-client/tests swarmnet/tests/test_build_flavor.py
       - name: Go vet, test, and build mesh
         working-directory: swarmnet/mesh
@@ -114,6 +114,7 @@ jobs:
             'chat-client\chat_update.py',
             'chat-client\chat_page.html',
             'chat-client\chat_window.py',
+            'chat-client\THIRD_PARTY_NOTICES.txt',
             'chat-client\chat_state.py',
             'chat-client\chat_version.py',
             'chat-client\chat_installer.py',
@@ -133,7 +134,7 @@ jobs:
           Get-ChildItem $pkg -Recurse -Directory -Filter __pycache__ | Remove-Item -Recurse -Force
           Set-Content -Path "$pkg\build-flavor.txt" -Value 'chat' -Encoding ascii
           $required = @(
-            'chat_app.py','chat_update.py','chat_page.html','chat_window.py','chat_state.py',
+            'chat_app.py','chat_update.py','chat_page.html','chat_window.py','chat_state.py','THIRD_PARTY_NOTICES.txt',
             'chat_version.py','chat_installer.py','onefile_main.py','SwarmNetChat.spec','version_info.txt','SwarmNetChat.cs','swarmnet.py',
             'requirements-node.txt','requirements-node-amd.txt','build-flavor.txt',
             'swarmnet_core\portal.py','swarmnet_core\roles.py','swarmnet_core\adapter.py','swarmnet_core\fsutil.py','swarmnet_core\node.py','swarmnet_core\test_isolation.py',
@@ -165,15 +166,45 @@ jobs:
 
       - name: Build one-file SwarmNetChat.exe
         run: |
-          python -m pip install pyinstaller 'pystray>=0.19' 'Pillow>=10' numpy
+          python -m pip install pyinstaller 'pystray>=0.19' 'Pillow>=10' numpy 'PyQt6>=6.7' 'PyQt6-WebEngine>=6.7'
+          python -c "import PyQt6.QtWebEngineWidgets, PyQt6.QtWebEngineCore; print('PyQt WebEngine import ok')"
           python -m PyInstaller --clean --noconfirm chat-client\SwarmNetChat.spec
           if (-not (Test-Path dist\SwarmNetChat.exe)) { throw 'One-file SwarmNetChat.exe did not build' }
           $fileVersion = (Get-Item dist\SwarmNetChat.exe).VersionInfo.FileVersion
-          if ($fileVersion -ne '0.10.4.0') { throw "Unexpected SwarmNetChat.exe version: $fileVersion" }
+          if ($fileVersion -ne '0.11.0.0') { throw "Unexpected SwarmNetChat.exe version: $fileVersion" }
           $size = (Get-Item dist\SwarmNetChat.exe).Length
           Write-Host "One-file SwarmNetChat.exe: $size bytes"
           Copy-Item dist\SwarmNetChat.exe dist\SwarmNetChat\SwarmNetChat.exe -Force
           if (-not (Test-Path dist\SwarmNetChat\SwarmNetChat.exe)) { throw 'Fallback package is missing SwarmNetChat.exe' }
+          $licenseScript = @'
+          import shutil, sysconfig
+          from pathlib import Path
+          site = Path(sysconfig.get_paths()['purelib'])
+          out = Path('dist/SwarmNetChat/THIRD_PARTY_LICENSES')
+          out.mkdir(parents=True, exist_ok=True)
+          copied = []
+          for pattern in ('PyQt6*.dist-info', 'PyQt6_*.dist-info', 'pyqt6*.dist-info'):
+              for dist in site.glob(pattern):
+                  for src in dist.rglob('*'):
+                      if src.is_file() and any(k in src.name.lower() for k in ('license','licence','notice','copying')):
+                          dst = out / dist.name / src.relative_to(dist)
+                          dst.parent.mkdir(parents=True, exist_ok=True)
+                          shutil.copy2(src, dst)
+                          copied.append(str(dst))
+          for root in (site / 'PyQt6' / 'Qt6', site / 'PyQt6'):
+              if root.exists():
+                  for src in root.rglob('*'):
+                      if src.is_file() and any(k in src.name.lower() for k in ('license','licence','notice','copying')) and src.stat().st_size < 5000000:
+                          dst = out / 'Qt' / src.relative_to(root)
+                          dst.parent.mkdir(parents=True, exist_ok=True)
+                          shutil.copy2(src, dst)
+                          copied.append(str(dst))
+          print(f'Collected {len(copied)} Qt/PyQt license or notice files')
+          for item in copied[:40]: print(item)
+          '@
+          $licenseScript | Set-Content collect_licenses.py -Encoding utf8
+          python collect_licenses.py
+          if ($LASTEXITCODE -ne 0) { throw 'Qt/PyQt license collection failed' }
 
       - name: Smoke-test one-file executable
         timeout-minutes: 4
@@ -198,10 +229,13 @@ jobs:
           if ($self.ExitCode -ne 0) { throw 'One-file self-test failed' }
           $result = $out | ConvertFrom-Json
           if (-not $result.ok) { throw 'One-file self-test reported not ok' }
-          if ($result.checks.version -ne '0.10.4') { throw 'One-file self-test version mismatch' }
+          if ($result.checks.version -ne '0.11.0') { throw 'One-file self-test version mismatch' }
           if ($result.checks.mesh_version -ne '0.5.0') { throw 'One-file embedded mesh version mismatch' }
           if ($result.checks.ci_isolated -ne $true) { throw 'One-file self-test was not CI-isolated' }
           if ($result.checks.updater_on_state_change -ne $true) { throw 'Bundled Updater does not accept on_state_change' }
+          if ($result.checks.pyqt_webengine -ne $true) { throw 'Bundled PyQt WebEngine check failed' }
+          if ($result.checks.drawer -ne $true) { throw 'Bundled drawer page check failed' }
+          if ($result.checks.repair -ne $true) { throw 'Bundled broken-install repair check failed' }
           Write-Host '::notice::Smoke phase install'
           $install = Start-Process -FilePath dist\SwarmNetChat.exe -ArgumentList @('--install','--yes','--no-gpu','--no-launch','--no-shortcuts','--no-firewall','--install-dir',$testApp) -PassThru
           Wait-Bounded $install 45 'install'
@@ -253,6 +287,54 @@ jobs:
           $quarantineManifest = Get-ChildItem (Join-Path $migrationApp 'data\quarantine') -Recurse -Filter manifest.json -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $quarantineManifest) { throw 'Migration did not quarantine stale program files with a manifest' }
           if ((Get-Content $quarantineManifest.FullName -Raw) -notmatch 'chat_update.py') { throw 'Quarantine manifest does not list stale chat_update.py' }
+
+          # Paul regression: a broken pre-0.10.3 install still crashed after
+          # running 0.10.4 over it, and manual uninstall was required. Simulate
+          # that installed state, including a shortcut and Run entry pointing
+          # at a stale fallback folder, then upgrade in place with no uninstall.
+          $brokenApp = Join-Path $env:RUNNER_TEMP 'SwarmNetChat-broken-install-test'
+          $brokenFallback = Join-Path $env:RUNNER_TEMP 'SwarmNetChat-broken-fallback-test'
+          New-Item -ItemType Directory -Force (Join-Path $brokenApp 'data\checkpoints'), (Join-Path $brokenApp '__pycache__'), (Join-Path $brokenFallback 'data') | Out-Null
+          Copy-Item dist\SwarmNetChat.exe (Join-Path $brokenApp 'SwarmNetChat.exe') -Force
+          Copy-Item dist\SwarmNetChat.exe (Join-Path $brokenFallback 'SwarmNetChat.exe') -Force
+          Set-Content -Path (Join-Path $brokenApp 'data\chat.json') -Value '{"gpu_share":false,"paused":true}' -Encoding ascii
+          Set-Content -Path (Join-Path $brokenApp 'data\conversations.json') -Value '[{"id":"broken-keep","title":"Broken keep","messages":[{"role":"user","content":"keep"}]}]' -Encoding ascii
+          Set-Content -Path (Join-Path $brokenApp 'data\identity.json') -Value '{"peer":"broken-keep"}' -Encoding ascii
+          Set-Content -Path (Join-Path $brokenApp 'data\enrollment.json') -Value '{"enrolled":true}' -Encoding ascii
+          Set-Content -Path (Join-Path $brokenApp 'data\checkpoints\adapter.json') -Value '{"step":7}' -Encoding ascii
+          foreach ($rootPath in @($brokenApp, $brokenFallback)) {
+            Set-Content -Path (Join-Path $rootPath 'chat_update.py') -Value "class Updater:`n    def __init__(self, app_dir, data_dir, log, current_version): pass" -Encoding ascii
+            Set-Content -Path (Join-Path $rootPath 'chat_app.py') -Value '# stale broken app' -Encoding ascii
+            Set-Content -Path (Join-Path $rootPath 'chat_window.py') -Value '# stale broken window' -Encoding ascii
+          }
+          Set-Content -Path (Join-Path $brokenApp '__pycache__\chat_update.cpython-312.pyc') -Value 'stale bytecode' -Encoding ascii
+          Set-Content -Path (Join-Path $brokenApp 'SwarmNetChat.update-staged.exe') -Value 'stale staged exe' -Encoding ascii
+          $shell = New-Object -ComObject WScript.Shell
+          $desktop = [Environment]::GetFolderPath('Desktop')
+          $shortcut = $shell.CreateShortcut((Join-Path $desktop 'SwarmNet Chat.lnk'))
+          $shortcut.TargetPath = Join-Path $brokenFallback 'SwarmNetChat.exe'
+          $shortcut.WorkingDirectory = $brokenFallback
+          $shortcut.Save()
+          New-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'SwarmNetChat' -Value ('"' + (Join-Path $brokenFallback 'SwarmNetChat.exe') + '" --background') -PropertyType String -Force | Out-Null
+          Write-Host '::notice::Smoke phase broken-install-upgrade'
+          $brokenInstall = Start-Process -FilePath dist\SwarmNetChat.exe -ArgumentList @('--install','--yes','--no-gpu','--no-launch','--no-shortcuts','--no-firewall','--install-dir',$brokenApp) -WorkingDirectory $brokenFallback -PassThru
+          Wait-Bounded $brokenInstall 60 'broken install in-place upgrade'
+          if ($brokenInstall.ExitCode -ne 0) { throw 'Broken install in-place upgrade failed without manual uninstall' }
+          foreach ($rootPath in @($brokenApp, $brokenFallback)) {
+            foreach ($rel in @('chat_update.py','chat_app.py','chat_window.py')) {
+              if (Test-Path (Join-Path $rootPath $rel)) { throw "Broken upgrade left stale $rel in $rootPath" }
+            }
+          }
+          if ((Get-Content (Join-Path $brokenApp 'data\conversations.json') -Raw) -notmatch 'broken-keep') { throw 'Broken upgrade lost conversations' }
+          foreach ($rel in @('data\identity.json','data\enrollment.json','data\checkpoints\adapter.json')) {
+            if (-not (Test-Path (Join-Path $brokenApp $rel))) { throw "Broken upgrade lost preserved file: $rel" }
+          }
+          $repairedShortcut = $shell.CreateShortcut((Join-Path $desktop 'SwarmNet Chat.lnk'))
+          if ($repairedShortcut.TargetPath -ne (Join-Path $brokenApp 'SwarmNetChat.exe')) { throw "Broken upgrade did not repair shortcut target: $($repairedShortcut.TargetPath)" }
+          $runValue = (Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'SwarmNetChat').SwarmNetChat
+          if ($runValue -notmatch [regex]::Escape((Join-Path $brokenApp 'SwarmNetChat.exe'))) { throw "Broken upgrade did not repair Run entry: $runValue" }
+          Write-Host 'Broken install upgraded in place without manual uninstall; shortcut and Run entry repaired'
+
           $fallback = Join-Path $env:RUNNER_TEMP 'SwarmNetChat-fallback-test'
           Copy-Item dist\SwarmNetChat $fallback -Recurse -Force
           $cmdTarget = Join-Path $env:RUNNER_TEMP 'SwarmNetChat-cmd-install-test'
@@ -296,7 +378,7 @@ jobs:
             $appText = if (Test-Path $appLog) { Get-Content $appLog -Raw } else { '' }
             if ($appText -match "TypeError|on_state_change|Traceback \(most recent call last\)") { throw 'Migrated launch logged the stale updater traceback' }
             $state = Invoke-RestMethod -Uri 'http://127.0.0.1:8481/api/app/state' -TimeoutSec 10
-            if ($state.chat_version -ne '0.10.4') { throw "Migrated launch reported wrong Chat version: $($state.chat_version)" }
+            if ($state.chat_version -ne '0.11.0') { throw "Migrated launch reported wrong Chat version: $($state.chat_version)" }
             Write-Host "Migrated Chat stayed running past Updater construction; portal version $($state.chat_version), status $($state.status_state)"
             $chatProcesses = @(Get-Process SwarmNetChat -ErrorAction SilentlyContinue)
             $consoleProcesses = @(Get-Process cmd,powershell,pwsh,conhost -ErrorAction SilentlyContinue | Where-Object { $consoleBefore -notcontains $_.Id })
@@ -333,6 +415,13 @@ jobs:
           $windowOut = Join-Path $env:RUNNER_TEMP 'swarmnetchat-window-smoke.out'
           $windowErr = Join-Path $env:RUNNER_TEMP 'swarmnetchat-window-smoke.err'
           Write-Host '::notice::Smoke phase window'
+          $windowBackground = Start-Process -FilePath (Join-Path $testApp 'SwarmNetChat.exe') -ArgumentList @('--background') -PassThru
+          Start-Sleep -Seconds 8
+          if ($windowBackground.HasExited) { throw 'Background Chat exited before PyQt window smoke' }
+          $portalState = Invoke-RestMethod -Uri 'http://127.0.0.1:8481/api/app/state' -TimeoutSec 10
+          if ($portalState.chat_version -ne '0.11.0') { throw "Portal reported wrong version before window smoke: $($portalState.chat_version)" }
+          $edgeBefore = @(Get-Process msedge,msedgewebview2 -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)
+          $consoleBeforeWindow = @(Get-Process cmd,powershell,pwsh,conhost -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)
           $window = Start-Process -FilePath (Join-Path $testApp 'SwarmNetChat.exe') -ArgumentList @('--window-smoke','--install-dir',$testApp) -RedirectStandardOutput $windowOut -RedirectStandardError $windowErr -PassThru
           if (-not $window.WaitForExit(30000)) { $window.Kill(); throw 'Native window smoke test did not reach and leave its event loop' }
           Get-Content $windowOut -ErrorAction SilentlyContinue | Write-Host
@@ -341,8 +430,22 @@ jobs:
           } catch { Write-Host "::error::Smoke failure: $($_.Exception.Message)"; throw }
           if (-not (Test-Path $ready)) { throw 'Native window did not report ready' }
           $readyResult = Get-Content $ready -Raw | ConvertFrom-Json
-          if (-not $readyResult.ok -or -not $readyResult.viewable) { throw 'Native window was not viewable in smoke test' }
-          Write-Host "Native window smoke ready: $($readyResult.title) pid $($readyResult.pid)"
+          if (-not $readyResult.ok -or -not $readyResult.viewable) { throw 'PyQt window was not viewable in smoke test' }
+          if ($readyResult.engine -ne 'PyQt6 QtWebEngine' -or $readyResult.edge -ne $false -or $readyResult.webview2 -ne $false) { throw 'Window did not prove PyQt QtWebEngine without Edge/WebView2' }
+          if (-not $readyResult.drawer.opened -or -not $readyResult.drawer.closed) { throw 'Hamburger drawer did not open and close in PyQt smoke test' }
+          if (-not $readyResult.drawer.detailsVisible -or -not $readyResult.drawer.chatsVisible) { throw 'Drawer details or saved chats were not visible in PyQt smoke test' }
+          $edgeAfter = @(Get-Process msedge,msedgewebview2 -ErrorAction SilentlyContinue | Where-Object { $edgeBefore -notcontains $_.Id })
+          if ($edgeAfter.Count -gt 0) { throw "PyQt window spawned Edge/WebView2 processes: $($edgeAfter.ProcessName -join ',')" }
+          $consoleAfterWindow = @(Get-Process cmd,powershell,pwsh,conhost -ErrorAction SilentlyContinue | Where-Object { $consoleBeforeWindow -notcontains $_.Id })
+          if ($consoleAfterWindow.Count -gt 0) { throw "PyQt window spawned console processes: $($consoleAfterWindow.ProcessName -join ',')" }
+          $stateAfterWindowClose = Invoke-RestMethod -Uri 'http://127.0.0.1:8481/api/app/state' -TimeoutSec 10
+          if ($stateAfterWindowClose.chat_version -ne '0.11.0') { throw 'Background node did not stay connected after window close' }
+          $quitWindowBackground = Start-Process -FilePath (Join-Path $testApp 'SwarmNetChat.exe') -ArgumentList @('--quit') -PassThru
+          if (-not $quitWindowBackground.WaitForExit(15000)) { $quitWindowBackground.Kill(); throw 'Quit after PyQt window smoke did not exit' }
+          Start-Sleep -Seconds 3
+          $remainingWindow = @(Get-Process SwarmNetChat -ErrorAction SilentlyContinue)
+          if ($remainingWindow.Count -gt 0) { throw "Quit after PyQt window smoke left SwarmNetChat processes: $($remainingWindow.Count)" }
+          Write-Host "PyQt window smoke ready: $($readyResult.title) pid $($readyResult.pid) drawer opened/closed, background stayed up after window close"
           $nodeOut = Join-Path $env:RUNNER_TEMP 'swarmnetchat-node-smoke.out'
           $nodeErr = Join-Path $env:RUNNER_TEMP 'swarmnetchat-node-smoke.err'
           Write-Host '::notice::Smoke phase node'
@@ -378,15 +481,15 @@ jobs:
           import zipfile
           from pathlib import Path
           manifest = json.loads(Path('dist-update/update.json').read_text())
-          assert manifest['version'] == '0.10.4', manifest
-          assert manifest['file'] == 'SwarmNetChat-update-0.10.4.zip', manifest
+          assert manifest['version'] == '0.11.0', manifest
+          assert manifest['file'] == 'SwarmNetChat-update-0.11.0.zip', manifest
           assert manifest['exe_file'] == 'SwarmNetChat.exe', manifest
           assert manifest['exe_size'] > 1000000, manifest
           with zipfile.ZipFile(Path('dist-update') / manifest['file']) as z:
               names = set(z.namelist())
               assert z.read('build-flavor.txt') == b'chat\n'
           required = {
-              'build-flavor.txt', 'chat_window.py', 'chat_state.py', 'chat_version.py',
+              'build-flavor.txt', 'chat_window.py', 'chat_state.py', 'chat_version.py', 'chat_page.html', 'THIRD_PARTY_NOTICES.txt',
               'swarmnet_core/roles.py', 'swarmnet_core/meshlink.py', 'swarmnet_core/node.py', 'swarmnet_core/fsutil.py', 'swarmnet_core/test_isolation.py',
               'swarmnet_core/adapter.py', 'swarmnet_core/trainer/diloco.py',
               'swarmnet_core/trainer/merge.py', 'swarmnet_core/trainer/wire.py',
@@ -432,6 +535,7 @@ jobs:
               'SwarmNetChat/README.txt',
               'SwarmNetChat/bin/swarmnet-mesh.exe',
               'SwarmNetChat/chat_window.py',
+              'SwarmNetChat/THIRD_PARTY_NOTICES.txt',
               'SwarmNetChat/onefile_main.py',
               'SwarmNetChat/build-flavor.txt',
           }
@@ -464,25 +568,25 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: swarmnet-chat-0.10.4
+          name: swarmnet-chat-0.11.0
           path: |
             dist/SwarmNetChat.exe
             SwarmNetChat-windows.zip
-            dist-update/SwarmNetChat-update-0.10.4.zip
+            dist-update/SwarmNetChat-update-0.11.0.zip
             dist-update/update.json
           if-no-files-found: error
 
   publish:
-    name: Publish v0.10.4 release
+    name: Publish v0.11.0 release
     needs: [test, windows]
     if: >-
-      github.ref == 'refs/tags/v0.10.4' ||
+      github.ref == 'refs/tags/v0.11.0' ||
       (github.event_name == 'workflow_dispatch' && inputs.publish)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: swarmnet-chat-0.10.4
+          name: swarmnet-chat-0.11.0
           path: release-assets
       - name: Release-track guard (Chat 0.10.x only, this repo only)
         env:
@@ -506,38 +610,41 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           cat > release-notes.md <<'EOF'
-          SwarmNet Chat 0.10.4 fixes a startup crash when an older source or zip install left stale Python files beside the one-file executable. It keeps the one-file Windows download and no-invite flow. It is compatible with Desktop/Core 0.9.49 or newer.
+          SwarmNet Chat 0.11.0 restores the polished web chat look inside a native PyQt window and fixes upgrade from broken 0.10.3 installs without manual uninstall. It is compatible with Desktop/Core 0.9.49 or newer.
 
-          There is one open SwarmNet swarm and no invite code. A fresh PC joins automatically. An old swarm.json only contributes relay/bootstrap addresses; its old private key is ignored, so nobody is trapped in a side swarm. Anyone running SwarmNet can join the one swarm.
+          There is one open SwarmNet swarm and no invite code. A fresh PC joins automatically. Anyone running SwarmNet can join the one swarm.
 
-          Fixes in 0.10.4: install, migration, update, and launch now use a clean overlay. Known stale Chat program files, including an old chat_update.py that caused "Updater.__init__() got an unexpected keyword argument 'on_state_change'", are quarantined under data/quarantine with a manifest instead of being executed or deleted. Bundled modules win over the install folder, current directory, and extracted fallback folder. Conversations, settings, identity, enrollment, checkpoints, GPU libraries, and unknown user files are preserved. Startup failures now log the traceback and show a recoverable repair message instead of a raw unhandled-exception dialog. This release also keeps the 0.10.3 fallback zip, tray update menu, hidden background probes, coordinator polling backoff, plain incompatible-signature status, and bounded Quit cleanup.
+          Window: SwarmNet Chat now uses PyQt6 QtWebEngine QWebEngineView. Qt WebEngine is bundled Chromium through Qt. It is not Microsoft Edge, not WebView2, and it does not use a Microsoft account or Microsoft data-collection agreement. The window loads only the local Chat service at 127.0.0.1:8481. External navigation, popups, and downloads are blocked.
+
+          Interface: the main pane is the restored web chat transcript and composer. A top-left hamburger button opens a left overlay drawer with New chat, search, saved chats, rename, split with summary, context estimate, connection and node status, agent availability, rollout state, training status, this-PC GPU sharing controls, and version details. The drawer closes with the close button or Escape and does not shift the main pane.
+
+          Broken-install repair: if 0.10.3 crashed with the on_state_change error and 0.10.4 still threw the same error until manual uninstall, run the 0.11.0 SwarmNetChat.exe once. Before importing Chat modules from disk, the new executable checks known SwarmNet Chat install roots, shortcut and startup targets, and the current folder; stops only SwarmNet-owned processes; quarantines stale program files and bytecode; clears staged update executables; repairs shortcut and startup targets to the canonical install; and preserves conversations, settings, identity, enrollment, and checkpoints.
 
           Included updates, each fully implemented:
 
-          - Native SwarmNet Chat window with its own icon and Windows app identity, with no Edge, browser fallback, or WebView2. Window launch now uses the GUI interpreter, reports when the window is visible, logs startup failures, and shows an error dialog instead of failing silently.
-          - Saved local conversations with jump, search, rename, context-use warning, split recommendation, and editable summary seed.
-          - Plain node connection status and active node registration/heartbeat, including chat role, mesh pin, swarm view, coordinator discovery, and validated WAN stage assignment handling.
-          - Agent/model/adapter/Graphify rollout notice from real coordinator serving, update, Graphify, or Chat updater state.
-          - Training progress from real coordinator job metrics, or signed public aggregate counts when only the mesh aggregate is reachable.
-          - Connector alignment with mesh-first Core, including coordinator peering and pin-addressed pipe tunnel support in the bundled mesh program.
+          - PyQt6 QtWebEngine native window with local-only navigation, no Edge, no WebView2, and no default-browser fallback.
+          - Gemini-style hamburger overlay drawer adapted to SwarmNet, with saved chats and live details.
+          - Saved local conversations with search, rename, split with summary, and context warning.
+          - Plain node connection status, chat-only or GPU-sharing state, rollout state, training status, and no-agent wording when connected but no agent is being served yet.
+          - Clean-overlay and broken-install repair before Chat module import, with stale files quarantined rather than deleted.
           - Open-swarm mesh membership with no invite prompt on a fresh install.
-          - Shared runtime alignment for low-communication pipeline-group training assignments with int8 wire and 1F1B scheduling and per-stage adapter shards in split serving.
           - Chat-only package flavor guard. The package contains no Dashboard, coordinator, or panel files.
+          - Qt and PyQt license and notice files collected into the fallback package when supplied by the build packages.
 
-          Coin, staking, voting, and voice companion are deferred from Chat 0.10, not stubbed.
+          Coin, staking, voting, and voice companion remain deferred, not stubbed.
 
-          Install: download **SwarmNetChat.exe** and run it. That is the whole download: no unzip step and no 17,000-file Python folder. It installs for the current Windows user, joins SwarmNet automatically with no invite code, and includes the native window, Python runtime, tray libraries, and mesh program inside the one file. On an NVIDIA PC, first install may download GPU libraries once into the app folder. If 0.10.3 crashed with the on_state_change error, close that dialog, quit Chat from the tray if it is running, then run the 0.10.4 SwarmNetChat.exe once. It repairs the existing install in place and keeps data and conversations. SwarmNetChat-windows.zip remains only as a fallback, and its Install SwarmNet Chat command runs the included SwarmNetChat.exe.
+          Install: download **SwarmNetChat.exe** and run it. That is the whole download: no unzip step. It installs for the current Windows user, joins SwarmNet automatically with no invite code, and includes the PyQt window, Python runtime, tray libraries, Qt WebEngine runtime, and mesh program inside the one file. On an NVIDIA PC, first install may download GPU libraries once into the app folder. SwarmNetChat-windows.zip remains only as a fallback, and its Install SwarmNet Chat command runs the included SwarmNetChat.exe.
           EOF
           find release-assets -type f -print
           exe=$(find release-assets -name SwarmNetChat.exe -print -quit)
           windows_zip=$(find release-assets -name SwarmNetChat-windows.zip -print -quit)
-          update_zip=$(find release-assets -name SwarmNetChat-update-0.10.4.zip -print -quit)
+          update_zip=$(find release-assets -name SwarmNetChat-update-0.11.0.zip -print -quit)
           update_json=$(find release-assets -name update.json -print -quit)
           test -n "$exe" && test -n "$windows_zip" && test -n "$update_zip" && test -n "$update_json"
           python3 -c "import json,os,sys; m=json.load(open(sys.argv[1])); assert m.get('version')==os.environ['CHAT_VERSION'], m; assert m.get('flavor','chat')=='chat', m" "$update_json"
           if gh release view "$RELEASE_TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
             gh release edit "$RELEASE_TAG" --repo "$GH_REPO" \
-              --title 'SwarmNet Chat 0.10.4' \
+              --title 'SwarmNet Chat 0.11.0' \
               --notes-file release-notes.md \
               --latest
             gh release upload "$RELEASE_TAG" --repo "$GH_REPO" --clobber \
@@ -548,7 +655,7 @@ jobs:
           else
             gh release create "$RELEASE_TAG" --repo "$GH_REPO" \
               --target "$GITHUB_SHA" \
-              --title 'SwarmNet Chat 0.10.4' \
+              --title 'SwarmNet Chat 0.11.0' \
               --notes-file release-notes.md \
               --latest \
               "$exe" \

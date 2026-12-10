@@ -21,7 +21,36 @@ button:hover{border-color:var(--muted)}
 button:focus-visible,textarea:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
 button:disabled{opacity:.45;cursor:default}
 
-header{display:flex;align-items:center;gap:14px;padding:14px max(20px,calc(50% - 360px));border-bottom:1px solid var(--line)}
+header{display:flex;align-items:center;gap:14px;padding:12px 18px;border-bottom:1px solid var(--line);position:relative;z-index:8;background:var(--ink)}
+.iconbtn{width:42px;height:42px;padding:0;border-radius:50%;display:grid;place-items:center;border-color:transparent;font-size:22px;line-height:1}
+.iconbtn:hover{background:var(--slate)}
+#drawer{position:fixed;inset:0 auto 0 0;width:min(360px,86vw);z-index:20;background:#1A2338;border-right:1px solid var(--line);box-shadow:18px 0 45px rgba(0,0,0,.38);transform:translateX(-105%);transition:transform .28s ease;display:flex;flex-direction:column}
+#drawer.open{transform:translateX(0)}
+.drawerhead{display:flex;align-items:center;gap:10px;padding:16px 16px 10px}
+.drawerhead .mark{flex:1}
+.drawerbody{overflow-y:auto;padding:6px 12px 16px;flex:1}
+.drawerfoot{border-top:1px solid var(--line);padding:12px 16px;color:var(--muted);font-size:13px}
+.drawer h2{font:600 13px/1.2 var(--display);letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:20px 4px 8px}
+.drawer .wide{width:100%;text-align:left;background:var(--slate)}
+#chatSearch{width:100%;background:#11182A;color:var(--mist);border:1px solid var(--line);border-radius:999px;padding:10px 14px;font:15px var(--text)}
+#chatSearch:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
+#conversationList{display:flex;flex-direction:column;gap:3px;margin-top:8px}
+.chatrow{display:flex;align-items:center;gap:4px;border-radius:999px;padding:3px 4px 3px 12px;color:var(--mist)}
+.chatrow:hover{background:#232F4D}
+.chatrow.active{background:#0D1322}
+.chatrow .title{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left;border:0;padding:8px 2px}
+.chatrow .mini{padding:5px 8px;font-size:12px;border-color:transparent;color:var(--muted)}
+.detailcard{background:#141D31;border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin:8px 0;color:var(--mist);font-size:14px;line-height:1.45}
+.detailcard strong{display:block;font-family:var(--display);margin-bottom:3px}
+.detailcard p{margin:4px 0;color:var(--muted)}
+.detailcard button{margin-top:8px;padding:7px 11px;font-size:13px}
+.inlineform{display:none;gap:8px;margin:8px 0}
+.inlineform.on{display:flex;flex-direction:column}
+.inlineform input,.inlineform textarea{background:#11182A;color:var(--mist);border:1px solid var(--line);border-radius:10px;padding:10px;font:15px var(--text)}
+.contextline{color:var(--muted);font-size:13px;margin:8px 4px}
+.contextline.warn{color:#F2B84B}
+#scrim{display:none}
+@media (max-width:720px){#drawer{width:min(340px,88vw)} header{padding:10px 12px} #status{max-width:42vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
 .mark{font:600 22px/1 var(--display);font-stretch:condensed;letter-spacing:-.01em}
 .swarm{width:30px;height:30px;position:relative;flex:none}
 .swarm i{position:absolute;width:5px;height:5px;border-radius:50%;background:var(--muted);left:12px;top:12px;
@@ -92,12 +121,43 @@ body.cv{padding-right:min(560px,45vw)}
 </head>
 <body>
 <header>
+  <button id="menuButton" class="iconbtn" type="button" aria-label="Open menu" aria-controls="drawer" aria-expanded="false">&#9776;</button>
   <div class="swarm" id="swarm" aria-hidden="true"></div>
   <span class="mark">SwarmNet</span>
   <span id="status" role="status">Starting…</span>
   <span class="spacer"></span>
-  <button id="newchat" type="button">New chat</button>
+  <button id="newchatTop" class="iconbtn" type="button" aria-label="New chat" title="New chat">&#9998;</button>
 </header>
+<aside id="drawer" class="drawer" aria-label="Chats and SwarmNet details" aria-hidden="true">
+  <div class="drawerhead">
+    <div class="swarm" aria-hidden="true"></div>
+    <span class="mark">SwarmNet</span>
+    <button id="drawerClose" class="iconbtn" type="button" aria-label="Close menu">&times;</button>
+  </div>
+  <div class="drawerbody">
+    <button id="newchat" class="wide" type="button">+ New chat</button>
+    <h2>Chats</h2>
+    <input id="chatSearch" type="search" placeholder="Search chats" aria-label="Search chats">
+    <div id="conversationList" role="list"></div>
+    <div class="inlineform" id="renameForm">
+      <input id="renameTitle" aria-label="Chat title">
+      <button id="renameSave" type="button">Save title</button>
+    </div>
+    <div class="inlineform" id="splitForm">
+      <textarea id="splitSummary" rows="5" aria-label="Summary for the new chat" placeholder="Summary for the new chat"></textarea>
+      <button id="splitSave" type="button">Split with summary</button>
+    </div>
+    <p class="contextline" id="contextLine"></p>
+    <h2>Details</h2>
+    <div id="drawerDetails">
+      <div class="detailcard"><strong>Connection</strong><p id="detailNode">Starting…</p><p id="detailAgent"></p></div>
+      <div class="detailcard"><strong>Rollout</strong><p id="detailRollout">Checking…</p></div>
+      <div class="detailcard"><strong>Training</strong><p id="detailTraining">Checking…</p></div>
+      <div class="detailcard"><strong>This PC</strong><p id="detailGpu">Checking…</p><button id="gpuToggle" type="button" hidden>Pause GPU sharing</button></div>
+    </div>
+  </div>
+  <div class="drawerfoot" id="drawerFoot">SwarmNet Chat</div>
+</aside>
 
 <div id="update" role="status"><span id="updateText"></span><button id="updateBtn" type="button">Restart now</button></div>
 <aside id="canvas" aria-label="Canvas">
@@ -116,7 +176,7 @@ body.cv{padding-right:min(560px,45vw)}
   <div id="log" aria-live="polite">
     <div class="empty" id="empty">
       <h1>Ask the swarm.</h1>
-      <p>Answers come from a model running on PCs in the SwarmNet network. Your chat stays in this window and is cleared when you start a new one or close it.</p>
+      <p>Answers come from a model running on PCs in the SwarmNet network. Saved chats stay on this PC. Open the menu for other chats and connection details.</p>
     </div>
   </div>
 </main>
@@ -135,7 +195,11 @@ body.cv{padding-right:min(560px,45vw)}
 
 <script>
 const $ = id => document.getElementById(id);
-const messages = [];
+let messages = [];
+let currentConversation = null;
+let conversations = [];
+let appState = null;
+let modelAvailable = false;
 let controller = null;
 
 // ---- the swarm mark: dots gather when the model is reachable, drift apart when not
@@ -170,6 +234,35 @@ $('updateBtn').onclick = async () => {
     if (!j.ok) { $('updateText').textContent = j.error || 'Could not update.'; $('updateBtn').disabled = false; }
   } catch (e) {}
 };
+function plainAgentText(state, status) {
+  if (status && status.model_available) return 'An agent is being served and can answer.';
+  const node = state && state.node ? state.node.text || '' : '';
+  if (/connected/i.test(node)) return 'Connected, but no agent is being served yet. Start serving on a SwarmNet PC, then try again.';
+  return 'No agent is being served yet.';
+}
+function detailText(value, fallback) {
+  if (!value) return fallback || '';
+  if (value.available) {
+    return [value.kind ? value.kind + ' ' + (value.version || '') : '', value.phase || '', value.changes || '', value.slowdown || value.projected_range || ''].filter(Boolean).join('\n');
+  }
+  return value.text || fallback || '';
+}
+async function refreshDetails() {
+  try {
+    const state = await (await fetch('/api/app/state')).json();
+    appState = state;
+    $('detailNode').textContent = state.node?.text || 'Node status unavailable.';
+    $('detailRollout').textContent = detailText(state.rollout, 'Rollout status unavailable.');
+    $('detailTraining').textContent = detailText(state.training, 'Training status unavailable.');
+    const own = state.own_pc || {};
+    $('detailGpu').textContent = own.text || (state.node?.presence_only ? 'This PC is chat-only for training.' : 'GPU sharing status unavailable.');
+    const toggle = $('gpuToggle');
+    toggle.hidden = !own.gpu_share;
+    toggle.textContent = own.paused ? 'Resume GPU sharing' : 'Pause GPU sharing';
+    $('drawerFoot').textContent = 'SwarmNet Chat ' + (state.chat_version || '') + ' · ' + (state.compatibility || '');
+    $('detailAgent').textContent = plainAgentText(state, {model_available:modelAvailable});
+  } catch (e) {}
+}
 async function refreshStatus() {
   let state = 'down', text = "SwarmNet isn't running. Reopen SwarmNet Chat from the Start menu.";
   try {
@@ -177,11 +270,13 @@ async function refreshStatus() {
     const s = await r.json();
     let nodeText = '';
     try { nodeText = (await (await fetch('/api/app/node')).json()).text || ''; } catch (e) {}
+    modelAvailable = !!s.model_available;
     if (s.model_available) { state = 'ready'; text = 'Connected to the swarm'; }
     else { state = 'waiting'; text = 'Looking for the model…'; }
     if (nodeText) text += ' · ' + nodeText;
   } catch (e) {}
   $('status').textContent = text;
+  refreshDetails();
   const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
   if (state !== lastState || (state === 'waiting' && !still)) arrange(state);   // waiting keeps drifting
   lastState = state;
@@ -337,12 +432,12 @@ function render(el, text, final) {
     }
   });
 }
-function add(role, text, extra) {
+function add(role, text, extra, final) {
   $('empty')?.remove();
   const d = document.createElement('div');
   d.className = 'msg ' + role + (extra ? ' ' + extra : '');
   d.dataset.rid = String(++rid);
-  render(d, text);
+  render(d, text, final);
   $('log').append(d);
   $('scroller').scrollTop = $('scroller').scrollHeight;
   return d;
@@ -357,7 +452,7 @@ function addUser(text, files) {
 }
 function setBusy(busy) {
   $('send').textContent = busy ? 'Stop' : 'Send';
-  $('newchat').disabled = busy;
+  $('newchat').disabled = busy; $('newchatTop').disabled = busy;
 }
 
 // Types `text` into `el` at a steady speed (faster for long answers, never more than ~8 s in all).
@@ -393,7 +488,7 @@ async function send() {
     return;
   }
   note(''); $('prompt').value = ''; attachments.length = 0; renderChips(); grow();
-  addUser(text, files);
+  addUser(text, files); saveConversation();
   const out = add('assistant', 'Thinking…', 'pending');
   controller = new AbortController(); setBusy(true);
   let answer = '';
@@ -406,7 +501,8 @@ async function send() {
     if (!r.ok) {
       let msg = (await r.text()).slice(0, 300);
       try { msg = JSON.parse(msg).error.message; } catch (e) {}
-      throw new Error(msg || ('HTTP ' + r.status));
+      const detail = msg || ('HTTP ' + r.status);
+      throw new Error(r.status === 502 ? plainAgentText(appState, {model_available:false}) + ' (' + detail + ')' : detail);
     }
     const reader = r.body.getReader(), dec = new TextDecoder();
     let buf = '';
@@ -451,25 +547,119 @@ async function send() {
       if (!answer) messages.pop();                         // let the question be asked again
     }
   } finally {
-    controller = null; setBusy(false); refreshStatus(); $('prompt').focus();
+    controller = null; setBusy(false); await saveConversation(); refreshStatus(); $('prompt').focus();
   }
 }
 
-function newChat() {
-  messages.length = 0; attachments.length = 0; renderChips(); note('');
+
+async function apiJson(path, body) {
+  const r = await fetch(path, body ? {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)} : {});
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return r.json();
+}
+function contextText(row) {
+  const c = row && row.context;
+  if (!c) return '';
+  const pct = Math.round((c.ratio || 0) * 100);
+  return 'Context estimate: ' + pct + '% of reliable limit.' + (c.warning ? ' Split recommended.' : '');
+}
+function renderConversationList() {
+  const list = $('conversationList');
+  list.textContent = '';
+  if (!conversations.length) {
+    const p = document.createElement('p'); p.className = 'contextline'; p.textContent = 'No saved chats yet.'; list.append(p); return;
+  }
+  conversations.forEach(row => {
+    const wrap = document.createElement('div');
+    wrap.className = 'chatrow' + (currentConversation && row.id === currentConversation.id ? ' active' : '');
+    wrap.setAttribute('role', 'listitem');
+    const title = document.createElement('button');
+    title.type = 'button'; title.className = 'title'; title.textContent = row.title || 'Chat'; title.title = row.title || 'Chat';
+    title.onclick = () => selectConversation(row);
+    const rename = document.createElement('button');
+    rename.type = 'button'; rename.className = 'mini'; rename.textContent = 'Rename';
+    rename.onclick = () => { selectConversation(row, false); $('renameTitle').value = row.title || ''; $('renameForm').classList.add('on'); $('splitForm').classList.remove('on'); $('renameTitle').focus(); };
+    const split = document.createElement('button');
+    split.type = 'button'; split.className = 'mini'; split.textContent = 'Split';
+    split.onclick = () => { selectConversation(row, false); $('splitSummary').value = ''; $('splitForm').classList.add('on'); $('renameForm').classList.remove('on'); $('splitSummary').focus(); };
+    wrap.append(title, rename, split);
+    list.append(wrap);
+  });
+  $('contextLine').textContent = contextText(currentConversation);
+  $('contextLine').classList.toggle('warn', !!(currentConversation && currentConversation.context && currentConversation.context.warning));
+}
+async function refreshConversations() {
+  try {
+    const q = encodeURIComponent($('chatSearch').value.trim());
+    const data = await apiJson('/api/app/conversations?query=' + q);
+    conversations = data.conversations || [];
+    if (!currentConversation && conversations.length) selectConversation(conversations[0], false);
+    if (!conversations.length && !currentConversation) await createConversation(false);
+    renderConversationList();
+  } catch (e) {
+    $('conversationList').textContent = 'Saved chats are unavailable right now.';
+  }
+}
+function renderMessages() {
+  $('log').textContent = '';
+  const visible = messages.filter(m => m.role !== 'system');
+  if (!visible.length) {
+    $('log').innerHTML = '<div class="empty" id="empty"><h1>Ask the swarm.</h1><p>Answers come from a model running on PCs in the SwarmNet network. Saved chats stay on this PC.</p></div>';
+    return;
+  }
+  visible.forEach(m => add(m.role === 'user' ? 'user' : 'assistant', String(m.content || ''), '', true));
+}
+function selectConversation(row, closeDrawer = true) {
+  currentConversation = row;
+  messages = Array.isArray(row.messages) ? row.messages.slice() : [];
+  attachments.length = 0; renderChips(); note('');
   canvases.length = 0; activeCv = -1; showCanvas();
-  $('log').innerHTML = '<div class="empty" id="empty"><h1>Ask the swarm.</h1><p>New chat started. The earlier one is gone from this window.</p></div>';
+  renderMessages(); renderConversationList();
+  if (closeDrawer) setDrawer(false);
   $('prompt').focus();
 }
+async function saveConversation() {
+  if (!currentConversation) return;
+  try {
+    const row = await apiJson('/api/app/conversations/save', {id:currentConversation.id, messages});
+    if (row && row.id) currentConversation = row;
+    await refreshConversations();
+  } catch (e) {}
+}
+async function createConversation(closeDrawer = true) {
+  const row = await apiJson('/api/app/conversations', {title:'New chat'});
+  currentConversation = row;
+  messages = [];
+  await refreshConversations();
+  selectConversation(row, closeDrawer);
+}
+function setDrawer(open) {
+  $('drawer').classList.toggle('open', open);
+  $('drawer').setAttribute('aria-hidden', open ? 'false' : 'true');
+  $('menuButton').setAttribute('aria-expanded', open ? 'true' : 'false');
+  $('menuButton').setAttribute('aria-label', open ? 'Close menu' : 'Open menu');
+  if (open) { refreshConversations(); refreshDetails(); $('chatSearch').focus(); }
+  else $('menuButton').focus();
+}
+
+async function newChat() { await createConversation(true); }
 function grow() { const t = $('prompt'); t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 220) + 'px'; }
 
 $('send').onclick = send;
 $('newchat').onclick = newChat;
+$('newchatTop').onclick = newChat;
+$('menuButton').onclick = () => setDrawer(!$('drawer').classList.contains('open'));
+$('drawerClose').onclick = () => setDrawer(false);
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('drawer').classList.contains('open')) setDrawer(false); });
+$('chatSearch').addEventListener('input', () => refreshConversations());
+$('renameSave').onclick = async () => { if (!currentConversation) return; await apiJson('/api/app/conversations/rename', {id:currentConversation.id, title:$('renameTitle').value}); $('renameForm').classList.remove('on'); await refreshConversations(); };
+$('splitSave').onclick = async () => { if (!currentConversation) return; const row = await apiJson('/api/app/conversations/split', {id:currentConversation.id, summary:$('splitSummary').value || null}); $('splitForm').classList.remove('on'); await refreshConversations(); if (row && row.id) selectConversation(row, true); };
+$('gpuToggle').onclick = async () => { await apiJson('/api/app/gpu/toggle', {}); refreshDetails(); refreshStatus(); };
 $('prompt').addEventListener('input', grow);
 $('prompt').addEventListener('keydown', e => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!controller) send(); }
 });
-refreshStatus(); setInterval(refreshStatus, 4000); refreshUpdate(); setInterval(refreshUpdate, 60000); $('prompt').focus();
+refreshConversations(); refreshStatus(); setInterval(refreshStatus, 4000); refreshUpdate(); setInterval(refreshUpdate, 60000); $('prompt').focus();
 </script>
 </body>
 </html>

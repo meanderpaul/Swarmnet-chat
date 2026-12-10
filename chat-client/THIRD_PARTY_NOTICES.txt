@@ -1,0 +1,14 @@
+SwarmNet Chat third-party notices
+
+SwarmNet Chat 0.11.0 uses PyQt6 and Qt WebEngine for its native window.
+Qt WebEngine is bundled Chromium through Qt. It is not Microsoft Edge and
+not Microsoft WebView2.
+
+The Windows build collects the license and notice files supplied with the
+installed PyQt6, PyQt6-Qt6, PyQt6-WebEngine, and PyQt6-WebEngine-Qt6 Python
+packages into the fallback package under THIRD_PARTY_LICENSES when those
+files are present in the build environment. The one-file executable also
+contains the Qt WebEngine runtime and resources needed by QWebEngineView.
+
+This notice is packaging information, not a legal conclusion about license
+obligations. Keep the collected license files with redistributed builds.
