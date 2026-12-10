@@ -96,8 +96,8 @@ def friendly_mesh_error(raw: str) -> str:
     text = str(raw or "").strip()
     low = text.lower()
     if "bad signature" in low:
-        return ("coordinator rejected this PC's mesh signature; Chat and the dashboard may be on "
-                "incompatible swarm keys or versions. Update both, then restart Chat.")
+        return ("coordinator detected but rejected: incompatible signature. "
+                "Update SwarmNet Desktop/dashboard, then restart Chat.")
     if "no coordinator" in low or "not found" in low:
         return "no coordinator found yet; retrying with backoff"
     if "clock differs" in low:
@@ -217,6 +217,10 @@ class MeshLink:
         except urllib.error.HTTPError as e:
             raw_error = (e.read(300) or b"").decode("utf-8", "replace").strip() or f"HTTP {e.code}"
             self.last_error = friendly_mesh_error(raw_error)
+            if "bad signature" in raw_error.lower():
+                self.log("coordinator signature rejected locally: coordinator_version=unknown schema=node/1.0.0 "
+                         "swarm_key_hash_prefix=public-v1 sig_present=true sig_alg=hmac-sha256 "
+                         f"verify_error={raw_error[:120]}")
         except Exception as e:
             self.last_error = str(e)
         if time.time() - self._warned > 60:

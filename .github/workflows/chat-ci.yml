@@ -201,11 +201,11 @@ jobs:
           $env:SWARMNET_CHAT_DATA = Join-Path $backgroundApp 'data'
           $background = Start-Process -FilePath (Join-Path $backgroundApp 'SwarmNetChat.exe') -ArgumentList @('--background') -PassThru
           try {
-            Start-Sleep -Seconds 8
+            Start-Sleep -Seconds 30
             $chatProcesses = @(Get-Process SwarmNetChat -ErrorAction SilentlyContinue)
             $consoleProcesses = @(Get-Process cmd,powershell,conhost -ErrorAction SilentlyContinue | Where-Object { $_.StartTime -gt $background.StartTime })
             Write-Host "Background Chat processes: $($chatProcesses.Count); new console processes: $($consoleProcesses.Count)"
-            if ($chatProcesses.Count -gt 4) { throw "Background Chat spawned too many SwarmNetChat processes: $($chatProcesses.Count)" }
+            if ($chatProcesses.Count -gt 3) { throw "Background Chat spawned too many SwarmNetChat processes: $($chatProcesses.Count)" }
             if ($consoleProcesses.Count -gt 0) { throw "Background Chat spawned console windows: $($consoleProcesses.ProcessName -join ', ')" }
             $quit = Start-Process -FilePath (Join-Path $backgroundApp 'SwarmNetChat.exe') -ArgumentList @('--quit') -Wait -PassThru
             Start-Sleep -Seconds 3
@@ -234,7 +234,7 @@ jobs:
           $nodeOut = Join-Path $env:RUNNER_TEMP 'swarmnetchat-node-smoke.out'
           $nodeErr = Join-Path $env:RUNNER_TEMP 'swarmnetchat-node-smoke.err'
           $node = Start-Process -FilePath (Join-Path $testApp 'SwarmNetChat.exe') -ArgumentList @('--node','--coordinator','mesh','--mesh-link','--name','ci-node') -RedirectStandardOutput $nodeOut -RedirectStandardError $nodeErr -PassThru
-          Start-Sleep -Seconds 8
+          Start-Sleep -Seconds 30
           if ($node.HasExited) {
             Get-Content $nodeOut -ErrorAction SilentlyContinue | Write-Host
             Get-Content $nodeErr -ErrorAction SilentlyContinue | Write-Host

@@ -151,7 +151,29 @@ def training_from_network(network, node=None):
                 "text": "Training status is unavailable until a coordinator or signed aggregate answers; retrying with backoff."}
     return {"available": False, "state": "none", "text": "No training job is currently reported by the coordinator or signed network aggregate."}
 
+def status_state(node=None, network=None) -> str:
+    node = node or {}
+    network = network or {}
+    text = str(node.get("text") or node.get("error") or "").lower()
+    if "incompatible signature" in text or node.get("state") == "incompatible":
+        return "INCOMPATIBLE_COORDINATOR"
+    if node.get("state") == "connected":
+        job = network.get("job") if isinstance(network.get("job"), dict) else {}
+        return "ACTIVE_JOB" if job.get("status") in ("starting", "running") else "CONNECTED_IDLE"
+    if node.get("state") in ("waiting_for_coordinator", "coordinator_unreachable", "node_error"):
+        return "NO_COORDINATOR"
+    if node.get("state") == "connecting":
+        return "SEARCHING"
+    return "STARTING"
+
+
 def app_state(data_dir, node, updater, network=None):
-    return {"chat_version": CHAT_VERSION, "compatibility": CORE_COMPATIBILITY,
-            "node": node, "update": updater, "rollout": rollout_from_network(network, updater, node),
-            "training": training_from_network(network, node)}
+    state = status_state(node, network)
+    rollout = rollout_from_network(network, updater, node)
+    training = training_from_network(network, node)
+    if state not in ("CONNECTED_IDLE", "ACTIVE_JOB") and not (updater or {}).get("ready"):
+        rollout = {"available": False, "text": "Rollout status is unavailable until a coordinator or signed aggregate answers."}
+        training = {"available": False, "state": "unavailable",
+                    "text": "Training status is unavailable until a coordinator or signed aggregate answers; retrying with backoff."}
+    return {"chat_version": CHAT_VERSION, "compatibility": CORE_COMPATIBILITY, "status_state": state,
+            "node": node, "update": updater, "rollout": rollout, "training": training}

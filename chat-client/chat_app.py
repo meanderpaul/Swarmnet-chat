@@ -110,6 +110,58 @@ def hidden_flags() -> int:
     return (subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP) if WIN else 0
 
 
+def hidden_startupinfo():
+    if not WIN:
+        return None
+    info = subprocess.STARTUPINFO()
+    info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    info.wShowWindow = 0  # SW_HIDE
+    return info
+
+
+_job_handle = None
+
+
+def assign_to_job(proc) -> None:
+    """Windows Job Object with kill-on-close so Chat children cannot outlive Chat."""
+    global _job_handle
+    if not WIN or proc is None:
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.windll.kernel32
+        if _job_handle is None:
+            _job_handle = kernel32.CreateJobObjectW(None, "SwarmNetChatJob")
+            class BasicLimit(ctypes.Structure):
+                _fields_ = [("PerProcessUserTimeLimit", ctypes.c_longlong),
+                            ("PerJobUserTimeLimit", ctypes.c_longlong),
+                            ("LimitFlags", wintypes.DWORD),
+                            ("MinimumWorkingSetSize", ctypes.c_size_t),
+                            ("MaximumWorkingSetSize", ctypes.c_size_t),
+                            ("ActiveProcessLimit", wintypes.DWORD),
+                            ("Affinity", ctypes.c_size_t),
+                            ("PriorityClass", wintypes.DWORD),
+                            ("SchedulingClass", wintypes.DWORD)]
+            class IoCounters(ctypes.Structure):
+                _fields_ = [(name, ctypes.c_ulonglong) for name in (
+                    "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+                    "ReadTransferCount", "WriteTransferCount", "OtherTransferCount")]
+            class ExtendedLimit(ctypes.Structure):
+                _fields_ = [("BasicLimitInformation", BasicLimit), ("IoInfo", IoCounters),
+                            ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                            ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+            info = ExtendedLimit()
+            info.BasicLimitInformation.LimitFlags = 0x00002000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            kernel32.SetInformationJobObject(_job_handle, 9, ctypes.byref(info), ctypes.sizeof(info))
+        handle = kernel32.OpenProcess(0x0100 | 0x0001, False, proc.pid)  # SET_QUOTA | TERMINATE
+        if handle:
+            kernel32.AssignProcessToJobObject(_job_handle, handle)
+            kernel32.CloseHandle(handle)
+    except Exception:
+        log("could not assign child to Windows job object: " + traceback.format_exc(limit=2))
+
+
 def open_log(name: str):
     p = data_dir() / "logs" / f"{name}.log"
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -181,7 +233,8 @@ class MeshKeeper(threading.Thread):
                 self.proc = subprocess.Popen(
                     [str(self.exe()), "run", "--api", MESH_API, "--port", str(MESH_PORT), "--name", "chat"],
                     cwd=str(APP), env=env, stdout=open_log("mesh"), stderr=subprocess.STDOUT,
-                    creationflags=hidden_flags())
+                    creationflags=hidden_flags(), startupinfo=hidden_startupinfo())
+                assign_to_job(self.proc)
                 self.started_at = time.time()
                 log("mesh started")
             time.sleep(2)
@@ -271,7 +324,8 @@ class GpuShare(threading.Thread):
             self.proc = subprocess.Popen(
                 cmd + ["--coordinator", coordinator, "--mesh-link", "--name", socket.gethostname()],
                 cwd=str(APP), env=env, stdout=open_log("node"), stderr=subprocess.STDOUT,
-                creationflags=hidden_flags())
+                creationflags=hidden_flags(), startupinfo=hidden_startupinfo())
+            assign_to_job(self.proc)
         except Exception as e:
             self.proc = None
             self._record_failure(None, f"could not start node process: {e!r}\n{traceback.format_exc()}")
@@ -555,7 +609,19 @@ def open_window() -> subprocess.Popen | None:
 
 
 # ---------------------------------------------------------------- single instance
+_mutex_handle = None
+
+
 def claim_instance(on_message) -> socket.socket | None:
+    global _mutex_handle
+    if WIN:
+        try:
+            import ctypes
+            _mutex_handle = ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\SwarmNetChatSingleInstance")
+            if ctypes.windll.kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+                return None
+        except Exception:
+            pass
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
         s.bind(("127.0.0.1", LOCK_PORT))
@@ -600,6 +666,7 @@ class App:
         from chat_state import ConversationStore
         self.updater = Updater(APP, data_dir(), log, CHAT_VERSION, on_state_change=self._updater_state_changed)
         self.conversations = ConversationStore(data_dir())
+        self.shutting_down = False
 
     def update_view(self) -> dict:
         return self.updater.view()
@@ -715,6 +782,9 @@ class App:
             self.icon.update_menu()
 
     def quit(self, *_):
+        if self.shutting_down:
+            return
+        self.shutting_down = True
         log("quitting")
         global _window_proc
         stop_tree(_window_proc)

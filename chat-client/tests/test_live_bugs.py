@@ -15,9 +15,15 @@ from swarmnet_core.node import Node  # noqa: E402
 
 class HiddenProbeTests(unittest.TestCase):
     def test_gpu_probes_use_create_no_window_on_windows(self):
-        with mock.patch.object(gpu.os, "name", "nt"), \
-             mock.patch.object(gpu.subprocess, "CREATE_NO_WINDOW", 0x08000000, create=True):
-            self.assertEqual(gpu._hidden_kwargs(), {"creationflags": 0x08000000})
+        from swarmnet_core import hidden_subprocess
+        with mock.patch.object(hidden_subprocess.sys, "platform", "win32"), \
+             mock.patch.object(hidden_subprocess.subprocess, "CREATE_NO_WINDOW", 0x08000000, create=True), \
+             mock.patch.object(hidden_subprocess.subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200, create=True), \
+             mock.patch.object(hidden_subprocess.subprocess, "STARTF_USESHOWWINDOW", 1, create=True), \
+             mock.patch.object(hidden_subprocess.subprocess, "STARTUPINFO", create=True) as startup:
+            kwargs = gpu._hidden_kwargs()
+        self.assertEqual(kwargs["creationflags"], 0x08000200)
+        self.assertIn("startupinfo", kwargs)
         source = (HERE.parent / "swarmnet" / "swarmnet_core" / "gpu.py").read_text()
         self.assertNotIn("subprocess.run([\"nvidia-smi\"", source)
         self.assertNotIn("subprocess.run([\"powershell\"", source)
@@ -41,8 +47,8 @@ class HiddenProbeTests(unittest.TestCase):
 class BackoffTests(unittest.TestCase):
     def test_heartbeat_backoff_caps_at_one_minute(self):
         self.assertEqual(Node.heartbeat_backoff(0), 2.0)
-        self.assertEqual(Node.heartbeat_backoff(1), 4.0)
-        self.assertEqual(Node.heartbeat_backoff(2), 8.0)
+        self.assertEqual(Node.heartbeat_backoff(1), 5.0)
+        self.assertEqual(Node.heartbeat_backoff(2), 10.0)
         self.assertEqual(Node.heartbeat_backoff(99), 60.0)
 
     def test_heartbeat_result_schedules_retry_and_resets(self):
@@ -64,8 +70,8 @@ class BackoffTests(unittest.TestCase):
 class StatusWordingTests(unittest.TestCase):
     def test_bad_signature_is_plain_compatibility_reason(self):
         text = meshlink.friendly_mesh_error("bad signature")
-        self.assertIn("incompatible swarm keys or versions", text)
-        self.assertIn("Update both", text)
+        self.assertIn("incompatible signature", text)
+        self.assertIn("Update SwarmNet Desktop/dashboard", text)
 
     def test_no_coordinator_wording_mentions_backoff(self):
         self.assertIn("retrying with backoff", meshlink.friendly_mesh_error("no coordinator found"))
@@ -89,6 +95,7 @@ class QuitCleanupTests(unittest.TestCase):
         app.gpu = mock.Mock()
         app.mesh = mock.Mock()
         app.icon = mock.Mock()
+        app.shutting_down = False
         window = mock.Mock()
         chat_app._window_proc = window
         with mock.patch.object(chat_app, "stop_tree") as stop_tree, \
@@ -104,3 +111,53 @@ class QuitCleanupTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GeminiDiagnosisTests(unittest.TestCase):
+    def test_backoff_schedule_and_jitter_bounds(self):
+        self.assertEqual([Node.heartbeat_backoff(i) for i in range(1, 8)], [5, 10, 20, 30, 60, 60, 60])
+        self.assertAlmostEqual(Node.heartbeat_backoff(3, 0.2), 24)
+        self.assertAlmostEqual(Node.heartbeat_backoff(3, -0.2), 16)
+
+    def test_status_states_and_suppression(self):
+        cases = [
+            ({"state": "starting"}, {}, "STARTING"),
+            ({"state": "connecting"}, {}, "SEARCHING"),
+            ({"state": "incompatible", "text": "incompatible signature"}, {}, "INCOMPATIBLE_COORDINATOR"),
+            ({"state": "waiting_for_coordinator"}, {}, "NO_COORDINATOR"),
+            ({"state": "connected"}, {}, "CONNECTED_IDLE"),
+            ({"state": "connected"}, {"job": {"status": "running"}}, "ACTIVE_JOB"),
+        ]
+        for node, network, expected in cases:
+            self.assertEqual(chat_state.status_state(node, network), expected)
+        with tempfile.TemporaryDirectory() as root:
+            state = chat_state.app_state(Path(root), {"state": "waiting_for_coordinator"},
+                                         {"ready": False}, {"job": {"status": "running"}})
+        self.assertEqual(state["status_state"], "NO_COORDINATOR")
+        self.assertFalse(state["training"]["available"])
+
+    def test_bad_signature_ui_says_update_desktop(self):
+        text = meshlink.friendly_mesh_error("bad signature")
+        self.assertIn("coordinator detected but rejected: incompatible signature", text)
+        self.assertIn("Update SwarmNet Desktop/dashboard", text)
+
+    def test_static_console_subprocess_scan(self):
+        root = HERE.parent
+        offenders = []
+        for rel in [
+            "chat-client/chat_app.py", "chat-client/onefile_main.py", "chat-client/chat_installer.py",
+            "swarmnet/swarmnet_core/gpu.py", "swarmnet/swarmnet_core/installer.py",
+            "swarmnet/swarmnet_core/node.py", "swarmnet/swarmnet_core/serving.py",
+        ]:
+            text = (root / rel).read_text()
+            lines = text.splitlines()
+            for i, line in enumerate(lines):
+                if any(x in line for x in ('subprocess.run(["nvidia-smi"', 'subprocess.run(["powershell"',
+                                           'subprocess.run(["taskkill"')):
+                    window = "\n".join(lines[i:i + 3])
+                    if "CREATE_NO_WINDOW" not in window and "hidden" not in window.lower():
+                        offenders.append((rel, line.strip()))
+        self.assertEqual(offenders, [])
+        self.assertIn("STARTF_USESHOWWINDOW", (root / "swarmnet/swarmnet_core/hidden_subprocess.py").read_text())
+        self.assertIn("SwarmNetChatSingleInstance", (root / "chat-client/chat_app.py").read_text())
+        self.assertIn("JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE", (root / "chat-client/chat_app.py").read_text())

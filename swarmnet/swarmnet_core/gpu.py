@@ -13,13 +13,7 @@ from dataclasses import dataclass, field
 
 from .gpu_capability import GpuCapability, capability_for
 
-def _hidden_kwargs() -> dict:
-    """Console probes must never flash CMD windows from the windowed Chat app."""
-    return {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
-
-
-def _run_hidden(cmd, **kwargs):
-    return subprocess.run(cmd, **kwargs, **_hidden_kwargs())
+from .hidden_subprocess import hidden_kwargs as _hidden_kwargs, run_hidden as _run_hidden
 
 
 @dataclass

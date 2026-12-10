@@ -412,11 +412,11 @@ class Node:
             self.evicted_key = None
 
     @staticmethod
-    def heartbeat_backoff(failures: int) -> float:
-        """Seconds to wait after consecutive heartbeat failures, capped at one minute."""
-        if failures <= 0:
-            return HEARTBEAT_S
-        return min(60.0, HEARTBEAT_S * (2 ** min(failures, 5)))
+    def heartbeat_backoff(failures: int, jitter: float = 0.0) -> float:
+        """Seconds to wait after consecutive heartbeat failures: 2/5/10/20/30/60, plus jitter."""
+        schedule = (2.0, 5.0, 10.0, 20.0, 30.0, 60.0)
+        base = schedule[min(max(failures, 0), len(schedule) - 1)] if failures else HEARTBEAT_S
+        return base * (1.0 + max(-0.2, min(0.2, jitter)))
 
     def _record_heartbeat_result(self, ok: bool, now: float | None = None) -> float:
         now = time.time() if now is None else now
@@ -425,9 +425,8 @@ class Node:
             self.next_heartbeat_at = now + HEARTBEAT_S
         else:
             self.heartbeat_failures += 1
-            delay = self.heartbeat_backoff(self.heartbeat_failures)
-            # Small deterministic jitter spreads retries without spawning extra work.
-            delay += (self.heartbeat_failures % 3) * 0.25
+            import random
+            delay = self.heartbeat_backoff(self.heartbeat_failures, random.uniform(-0.2, 0.2))
             self.next_heartbeat_at = now + delay
         return self.next_heartbeat_at
 

@@ -316,7 +316,7 @@ def firewall_windows() -> None:
 def stop_windows_service() -> None:
     pidf = HOME / "service.pid"
     if pidf.exists():
-        subprocess.run(["taskkill", "/PID", pidf.read_text().strip(), "/T", "/F"], capture_output=True)
+        subprocess.run(["taskkill", "/PID", pidf.read_text().strip(), "/T", "/F"], capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW if WIN else 0)
         time.sleep(1)
 
 
@@ -595,7 +595,7 @@ def uninstall_app() -> None:
         run(["powershell", "-NoProfile", "-Command",
              "foreach ($d in @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('Desktop'))) "
              "{ Remove-Item -ErrorAction SilentlyContinue (Join-Path $d 'SwarmNet.lnk') }"], check=False)
-        subprocess.run(["taskkill", "/IM", "SwarmNet.exe", "/F"], capture_output=True)
+        subprocess.run(["taskkill", "/IM", "SwarmNet.exe", "/F"], capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW if WIN else 0)
     else:
         for p in (Path.home() / ".local/share/applications/swarmnet.desktop",
                   Path.home() / ".config/autostart/swarmnet-tray.desktop", _desktop_dir() / "SwarmNet.desktop"):
