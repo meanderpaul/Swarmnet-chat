@@ -179,6 +179,17 @@ jobs:
           $readyResult = Get-Content $ready -Raw | ConvertFrom-Json
           if (-not $readyResult.ok -or -not $readyResult.viewable) { throw 'Native window was not viewable in smoke test' }
           Write-Host "Native window smoke ready: $($readyResult.title) pid $($readyResult.pid)"
+          $nodeOut = Join-Path $env:RUNNER_TEMP 'swarmnetchat-node-smoke.out'
+          $nodeErr = Join-Path $env:RUNNER_TEMP 'swarmnetchat-node-smoke.err'
+          $node = Start-Process -FilePath (Join-Path $testApp 'SwarmNetChat.exe') -ArgumentList @('--node','--coordinator','mesh','--mesh-link','--name','ci-node') -RedirectStandardOutput $nodeOut -RedirectStandardError $nodeErr -PassThru
+          Start-Sleep -Seconds 8
+          if ($node.HasExited) {
+            Get-Content $nodeOut -ErrorAction SilentlyContinue | Write-Host
+            Get-Content $nodeErr -ErrorAction SilentlyContinue | Write-Host
+            throw "Node agent exited early with code $($node.ExitCode) while coordinator was unavailable"
+          }
+          Write-Host "Node agent stayed running without a coordinator (pid $($node.Id))"
+          Stop-Process -Id $node.Id -Force
 
       - name: Build and verify update package
         run: |

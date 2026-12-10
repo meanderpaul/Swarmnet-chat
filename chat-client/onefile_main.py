@@ -16,6 +16,7 @@ import socket
 import subprocess
 import sys
 import time
+import traceback
 from pathlib import Path
 
 FROZEN = bool(getattr(sys, "frozen", False))
@@ -326,7 +327,11 @@ def main(argv=None) -> int:
         ap = argparse.ArgumentParser(); ap.add_argument("--coordinator", required=True)
         ap.add_argument("--mesh-link", action="store_true"); ap.add_argument("--name", default=socket.gethostname())
         a = ap.parse_args(argv[1:])
-        Node(a.coordinator, a.name, 0, False, 8.0, mesh_link=a.mesh_link).run()
+        try:
+            Node(a.coordinator, a.name, 0, False, 8.0, mesh_link=a.mesh_link).run()
+        except Exception:
+            traceback.print_exc()
+            return 1
         return 0
     if argv[:1] == ["--run-module"]:
         set_runtime_env(app_dir())

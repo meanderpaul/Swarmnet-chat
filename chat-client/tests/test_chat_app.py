@@ -395,3 +395,33 @@ class WindowLaunchTests(TempData):
             self.assertIs(chat_app.open_window(), chat_app._window_proc)
         popen.assert_not_called()
         focus.assert_called_once()
+
+
+class NodeCrashLoopTests(TempData):
+    def test_node_exit_reason_is_logged_and_backed_off(self):
+        logs = Path(self.tmp.name) / "logs"; logs.mkdir()
+        (logs / "node.log").write_text("Traceback (most recent call last):\nRuntimeError: mesh api missing\n")
+        g = chat_app.GpuShare()
+        g.node_started_at = time.time() - 3
+        g.next_search = time.time() + 15
+        class P:
+            returncode = 1
+            def poll(self): return 1
+        g.proc = P()
+        starts = []
+        g.start_node = lambda coord: starts.append(coord)
+        g.discover = lambda: "mesh"
+        g.step()
+        self.assertEqual(starts, [])
+        self.assertEqual(g.failures, 1)
+        self.assertGreaterEqual(g.next_retry_at, time.time() + 14)
+        self.assertIn("mesh api missing", g.last_error)
+        app_log = (logs / "app.log").read_text()
+        self.assertIn("node agent exited (code 1)", app_log)
+        self.assertIn("RuntimeError: mesh api missing", app_log)
+        self.assertIn("retrying in", g.status()["text"])
+        # A second quick failure backs off further instead of looping every 15s.
+        g.next_retry_at = 0; g.next_search = 0; g.proc = P(); g.node_started_at = time.time() - 3
+        g.step()
+        self.assertEqual(g.failures, 2)
+        self.assertGreaterEqual(g.next_retry_at, time.time() + 29)

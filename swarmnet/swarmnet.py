@@ -165,7 +165,12 @@ def main() -> None:
             print("Change with:  swarmnet.py internet --host on|off   or   --link on|off")
     elif a.cmd == "node":
         from swarmnet_core.node import Node
-        Node(a.coordinator, a.name, a.gpu, a.simulate, a.sim_vram_gb, mesh_link=a.mesh_link).run()
+        try:
+            Node(a.coordinator, a.name, a.gpu, a.simulate, a.sim_vram_gb, mesh_link=a.mesh_link).run()
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            sys.exit(1)
     elif a.cmd == "plan":
         from swarmnet_core.planner import NodeBudget, TrainSettings, fetch_hf_config, make_plan
         budgets = []

@@ -201,6 +201,10 @@ class GpuShare(threading.Thread):
         self.node_presence_only = None
         self.state = "starting"
         self.reason = ""
+        self.failures = 0
+        self.node_started_at = 0.0
+        self.next_retry_at = 0.0
+        self.last_error = ""
 
     @staticmethod
     def joined() -> bool:
@@ -250,14 +254,44 @@ class GpuShare(threading.Thread):
             env["PYTHONPATH"] = os.pathsep.join(gpu_paths + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
         cmd = ([sys.executable, "--node"] if FROZEN else
                [console_python(), "-u", str(CODE_ROOT / "swarmnet.py"), "node"])
-        self.proc = subprocess.Popen(
-            cmd + ["--coordinator", coordinator, "--mesh-link", "--name", socket.gethostname()],
-            cwd=str(APP), env=env, stdout=open_log("node"), stderr=subprocess.STDOUT,
-            creationflags=hidden_flags())
+        try:
+            self.proc = subprocess.Popen(
+                cmd + ["--coordinator", coordinator, "--mesh-link", "--name", socket.gethostname()],
+                cwd=str(APP), env=env, stdout=open_log("node"), stderr=subprocess.STDOUT,
+                creationflags=hidden_flags())
+        except Exception as e:
+            self.proc = None
+            self._record_failure(None, f"could not start node process: {e!r}\n{traceback.format_exc()}")
+            return
+        self.node_started_at = time.time()
         self.state = "connecting"
         self.reason = "chat-only node" if self.node_presence_only else "GPU sharing node"
         log("Node agent started (" + ("trying the dashboard over the internet" if coordinator == MESH_ROUTE
                                           else f"coordinator {coordinator}") + ")")
+
+    def _node_log_tail(self, limit: int = 3000) -> str:
+        try:
+            return (data_dir() / "logs" / "node.log").read_text(encoding="utf-8", errors="ignore")[-limit:].strip()
+        except OSError:
+            return ""
+
+    def _record_failure(self, code, detail: str = "") -> float:
+        ran = max(0.0, time.time() - self.node_started_at) if self.node_started_at else 0.0
+        if ran >= 60:
+            self.failures = 0
+        self.failures += 1
+        delay = min(300, 15 * (2 ** min(self.failures - 1, 5)))
+        self.next_retry_at = time.time() + delay
+        self.next_search = max(self.next_search, self.next_retry_at)
+        tail = detail.strip() or self._node_log_tail()
+        lines = [ln.strip() for ln in tail.splitlines() if ln.strip() and not ln.startswith("====")]
+        self.last_error = lines[-1][:300] if lines else "no node output was captured"
+        self.state = "node_error"
+        self.reason = f"Node: agent exited; retrying in {delay} seconds ({self.last_error})"
+        log(f"node agent exited (code {code}) after {ran:.1f}s; failure {self.failures}; retry in {delay}s; reason: {self.last_error}")
+        if tail:
+            log("node agent output tail: " + tail.replace("\n", " | ")[-2000:])
+        return delay
 
     def stop_node(self, why: str) -> None:
         if self.proc is not None and self.proc.poll() is None:
@@ -298,9 +332,15 @@ class GpuShare(threading.Thread):
                         self.stop_node("coordinator unreachable")
             return
         if self.proc is not None:
-            log(f"node agent exited (code {self.proc.returncode})")
+            code = self.proc.returncode
             self.proc = None
-        if time.time() < self.next_search:
+            if code == 0:
+                self.failures = 0
+                self.last_error = ""
+                log("node agent exited cleanly (code 0)")
+            else:
+                self._record_failure(code)
+        if time.time() < max(self.next_search, self.next_retry_at):
             return
         self.next_search = time.time() + self.REDISCOVER_S
         coord = self.discover()
@@ -336,6 +376,10 @@ class GpuShare(threading.Thread):
             text = "Node: waiting for a coordinator to come online"
             if conn.get("error"):
                 text += f" ({conn['error']})"
+        elif self.last_error:
+            wait = max(0, round(self.next_retry_at - time.time()))
+            state = "node_error"
+            text = f"Node: agent stopped ({self.last_error}); retrying in {wait} seconds"
         else:
             state, text = self.state, "Node: starting"
         swarm = {}
@@ -651,10 +695,11 @@ class App:
                       "/api/app/conversations/rename": self.conversation_rename,
                       "/api/app/conversations/split": self.conversation_split})
         self.updater.start()
+        if not background:
+            # The window is independent of mesh, node agent, and coordinator.
+            open_window()
         self.mesh.start()
         self.gpu.start()
-        if not background:
-            open_window()
         try:
             import pystray
             from PIL import Image
