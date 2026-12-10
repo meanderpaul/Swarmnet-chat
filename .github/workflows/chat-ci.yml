@@ -144,15 +144,19 @@ jobs:
       - name: Smoke-test one-file executable
         run: |
           $testApp = Join-Path $env:RUNNER_TEMP 'SwarmNetChat-onefile-test'
-          $out = & dist\SwarmNetChat.exe --self-test --install-dir $testApp | Out-String
+          $selfOut = Join-Path $env:RUNNER_TEMP 'swarmnetchat-self-test.json'
+          $selfErr = Join-Path $env:RUNNER_TEMP 'swarmnetchat-self-test.err'
+          $self = Start-Process -FilePath dist\SwarmNetChat.exe -ArgumentList @('--self-test','--install-dir',$testApp) -RedirectStandardOutput $selfOut -RedirectStandardError $selfErr -Wait -PassThru
+          $out = Get-Content $selfOut -Raw
+          if (Test-Path $selfErr) { Get-Content $selfErr | Write-Host }
           Write-Host $out
-          if ($LASTEXITCODE -ne 0) { throw 'One-file self-test failed' }
+          if ($self.ExitCode -ne 0) { throw 'One-file self-test failed' }
           $result = $out | ConvertFrom-Json
           if (-not $result.ok) { throw 'One-file self-test reported not ok' }
           if ($result.checks.version -ne '0.10.2') { throw 'One-file self-test version mismatch' }
           if ($result.checks.mesh_version -ne '0.5.0') { throw 'One-file embedded mesh version mismatch' }
-          & dist\SwarmNetChat.exe --install --yes --no-gpu --no-launch --no-shortcuts --no-firewall --install-dir $testApp
-          if ($LASTEXITCODE -ne 0) { throw 'One-file install smoke test failed' }
+          $install = Start-Process -FilePath dist\SwarmNetChat.exe -ArgumentList @('--install','--yes','--no-gpu','--no-launch','--no-shortcuts','--no-firewall','--install-dir',$testApp) -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw 'One-file install smoke test failed' }
           foreach ($rel in @('SwarmNetChat.exe','bin\swarmnet-mesh.exe','build-flavor.txt','assets\swarmnet.ico')) {
             if (-not (Test-Path (Join-Path $testApp $rel))) { throw "Installed one-file build missing $rel" }
           }
