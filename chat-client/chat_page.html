@@ -159,7 +159,7 @@ body.cv{padding-right:min(560px,45vw)}
   <div class="drawerfoot" id="drawerFoot">SwarmNet Chat</div>
 </aside>
 
-<div id="update" role="status"><span id="updateText"></span><button id="updateBtn" type="button">Restart now</button></div>
+<div id="update" role="status"><span id="updateText"></span><button id="updateBtn" type="button">Restart to update</button></div>
 <aside id="canvas" aria-label="Canvas">
   <div class="cvtop"><div id="cvtabs" role="tablist"></div><button id="cvclose" type="button">Close</button></div>
   <div class="cvbar">
@@ -221,18 +221,34 @@ function arrange(state) {
 let lastState = '';
 async function refreshUpdate() {
   try {
-    const u = await (await fetch('/api/app/update')).json();
-    $('update').classList.toggle('on', !!u.ready);
-    if (u.ready) $('updateText').textContent = 'SwarmNet Chat ' + u.version + ' is ready. Restart to use it; your chat history is kept on this PC.';
+    const state = appState || await (await fetch('/api/app/state')).json();
+    const notice = state.update_notice || {};
+    const u = state.update || {};
+    $('update').classList.toggle('on', !!notice.visible);
+    if (notice.visible) {
+      $('updateText').textContent = notice.text;
+      $('updateBtn').textContent = notice.action || 'Check for updates';
+      $('updateBtn').disabled = notice.state === 'checking' || notice.state === 'downloading';
+      $('updateBtn').dataset.state = notice.state;
+    }
+    if (u.ready) $('detailRollout').textContent = 'chat ' + u.version + '\nSwarmNet Chat update is downloaded and checked.\nRestart when ready.';
   } catch (e) {}
 }
 $('updateBtn').onclick = async () => {
-  $('updateBtn').disabled = true; $('updateText').textContent = 'Restarting…';
+  const state = $('updateBtn').dataset.state;
+  $('updateBtn').disabled = true;
   try {
-    const r = await fetch('/api/app/update/restart', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-    const j = await r.json();
-    if (!j.ok) { $('updateText').textContent = j.error || 'Could not update.'; $('updateBtn').disabled = false; }
-  } catch (e) {}
+    if (state === 'ready') {
+      $('updateText').textContent = 'Restarting to update…';
+      const r = await fetch('/api/app/update/restart', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const j = await r.json();
+      if (!j.ok) { $('updateText').textContent = j.error || 'Could not update.'; $('updateBtn').disabled = false; }
+    } else {
+      $('updateText').textContent = 'Checking for SwarmNet Chat updates…';
+      await fetch('/api/app/update/check', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      setTimeout(refreshStatus, 500);
+    }
+  } catch (e) { $('updateBtn').disabled = false; }
 };
 function plainAgentText(state, status) {
   if (status && status.model_available) return 'An agent is being served and can answer.';
@@ -259,6 +275,7 @@ async function refreshDetails() {
     const toggle = $('gpuToggle');
     toggle.hidden = !own.gpu_share;
     toggle.textContent = own.paused ? 'Resume GPU sharing' : 'Pause GPU sharing';
+    refreshUpdate();
     $('drawerFoot').textContent = 'SwarmNet Chat ' + (state.chat_version || '') + ' · ' + (state.compatibility || '');
     $('detailAgent').textContent = plainAgentText(state, {model_available:modelAvailable});
   } catch (e) {}
@@ -659,7 +676,7 @@ $('prompt').addEventListener('input', grow);
 $('prompt').addEventListener('keydown', e => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!controller) send(); }
 });
-refreshConversations(); refreshStatus(); setInterval(refreshStatus, 4000); refreshUpdate(); setInterval(refreshUpdate, 60000); $('prompt').focus();
+refreshConversations(); refreshStatus(); setInterval(refreshStatus, 4000); refreshUpdate(); setInterval(refreshUpdate, 5000); $('prompt').focus();
 </script>
 </body>
 </html>

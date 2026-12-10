@@ -719,13 +719,34 @@ class App:
         self.updater = make_updater(self._updater_state_changed)
         self.conversations = ConversationStore(data_dir())
         self.shutting_down = False
+        self._notified_update_states = set()
 
     def update_view(self) -> dict:
         return self.updater.view()
 
-    def _updater_state_changed(self, _view: dict) -> None:
-        if self.icon is not None:
-            self.icon.update_menu()
+    def _updater_state_changed(self, view: dict) -> None:
+        if self.icon is None:
+            return
+        self.icon.update_menu()
+        state = view.get("state", "idle")
+        version = view.get("version", "")
+        labels = {
+            "checking": "SwarmNet Chat: checking for updates",
+            "downloading": f"SwarmNet Chat {version} update found, downloading",
+            "ready": f"SwarmNet Chat {version} update ready, restart when ready",
+            "failed": "SwarmNet Chat update check failed, retry available",
+        }
+        try:
+            self.icon.title = labels.get(state, "SwarmNet Chat")
+        except Exception:
+            pass
+        key = (state, version)
+        if state in ("downloading", "ready", "failed") and key not in self._notified_update_states:
+            self._notified_update_states.add(key)
+            try:
+                self.icon.notify(labels[state], "SwarmNet Chat update")
+            except Exception:
+                pass
 
     @staticmethod
     def update_menu_label(view: dict) -> str:
@@ -832,6 +853,10 @@ class App:
         body = body or {}
         return self.conversations.split(body.get("id", ""), body.get("summary")) or {"ok": False, "error": "conversation not found"}
 
+    def update_check(self, _body: dict | None = None) -> dict:
+        started = self.updater.check_now()
+        return {"ok": True, "started": started, "update": self.update_view()}
+
     def update_restart(self, _body: dict | None = None) -> dict:
         """The person said yes (chat window or tray): install the checked update and start again."""
         from chat_update import relaunch_later
@@ -896,7 +921,8 @@ class App:
         require_ci_isolation(launch="SwarmNet Chat background" if background else "SwarmNet Chat")
         start_portal({"/api/app/update": self.update_view, "/api/app/node": self.node_view,
                       "/api/app/state": self.state_view, "/api/app/conversations": self.conversations_view},
-                     {"/api/app/update/restart": self.update_restart,
+                     {"/api/app/update/check": self.update_check,
+                      "/api/app/update/restart": self.update_restart,
                       "/api/app/conversations": self.conversation_create,
                       "/api/app/conversations/save": self.conversation_save,
                       "/api/app/conversations/rename": self.conversation_rename,

@@ -65,3 +65,37 @@ def test_broken_install_repair_contract():
     assert "broken-install-upgrade" in workflow
     assert "without manual uninstall" in workflow
     assert "PyQt6 QtWebEngine" in workflow
+
+
+def test_update_notification_states():
+    from chat_state import update_notice
+    assert update_notice({"state": "checking"})["visible"]
+    assert "update found" in update_notice({"state": "downloading", "version": "0.11.0"})["text"]
+    ready = update_notice({"state": "ready", "ready": True, "version": "0.11.0"})
+    assert "downloaded and checked" in ready["text"]
+    assert ready["action"] == "Restart to update"
+    failed = update_notice({"state": "failed"})
+    assert failed["visible"] and failed["action"] == "Retry update check"
+    assert not update_notice({"state": "idle", "version": "0.11.0"})["visible"]
+
+
+def test_011_manifest_backward_compatible_with_0103_0104_parser():
+    import json
+    from chat_update import parse_manifest
+    manifest = {
+        "version": "0.11.0",
+        "file": "SwarmNetChat-update-0.11.0.zip",
+        "sha256": "a" * 64,
+        "size": 123456,
+        "exe_file": "SwarmNetChat.exe",
+        "exe_sha256": "b" * 64,
+        "exe_size": 98765432,
+        "flavor": "chat",
+    }
+    parsed = parse_manifest(json.dumps(manifest).encode(), 10_000_000)
+    assert parsed["version"] == "0.11.0"
+    assert parsed["file"].endswith("-0.11.0.zip")
+    assert parsed["exe_file"] == "SwarmNetChat.exe"
+    workflow = (ROOT.parents[0] / ".github/workflows/chat-ci.yml").read_text(encoding="utf-8")
+    assert 'test -z "$windows_zip"' in workflow
+    assert "big SwarmNetChat-windows.zip is no longer published" in workflow

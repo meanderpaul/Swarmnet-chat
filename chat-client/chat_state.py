@@ -167,6 +167,28 @@ def status_state(node=None, network=None) -> str:
     return "STARTING"
 
 
+def update_notice(updater=None):
+    updater = updater or {}
+    state = updater.get("state", "idle")
+    version = _clip(updater.get("version"), 40)
+    if state == "checking":
+        return {"visible": True, "state": state, "version": version,
+                "text": "Checking for SwarmNet Chat updates…", "action": ""}
+    if state == "downloading":
+        return {"visible": True, "state": state, "version": version,
+                "text": f"SwarmNet Chat {version} update found. Downloading and checking it…",
+                "action": ""}
+    if state == "ready" or updater.get("ready"):
+        return {"visible": True, "state": "ready", "version": version,
+                "text": f"SwarmNet Chat {version} update is downloaded and checked. Restart when ready.",
+                "action": "Restart to update"}
+    if state == "failed":
+        return {"visible": True, "state": state, "version": version,
+                "text": "Update check failed. SwarmNet Chat will retry, or check again now.",
+                "action": "Retry update check"}
+    return {"visible": False, "state": "idle", "version": version, "text": "", "action": "Check for updates"}
+
+
 def agent_from_network(network=None, node=None):
     network = network or {}
     serve = network.get("serve") if isinstance(network.get("serve"), dict) else {}
@@ -192,4 +214,5 @@ def app_state(data_dir, node, updater, network=None, own_pc=None):
                     "text": "Training status is unavailable until a coordinator or signed aggregate answers; retrying with backoff."}
     return {"chat_version": CHAT_VERSION, "compatibility": CORE_COMPATIBILITY, "status_state": state,
             "node": node, "update": updater, "rollout": rollout, "training": training,
-            "agent": agent_from_network(network, node), "own_pc": own_pc or {}}
+            "agent": agent_from_network(network, node), "own_pc": own_pc or {},
+            "update_notice": update_notice(updater)}

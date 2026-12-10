@@ -571,7 +571,6 @@ jobs:
           name: swarmnet-chat-0.11.0
           path: |
             dist/SwarmNetChat.exe
-            SwarmNetChat-windows.zip
             dist-update/SwarmNetChat-update-0.11.0.zip
             dist-update/update.json
           if-no-files-found: error
@@ -633,14 +632,17 @@ jobs:
 
           Coin, staking, voting, and voice companion remain deferred, not stubbed.
 
-          Install: download **SwarmNetChat.exe** and run it. That is the whole download: no unzip step. It installs for the current Windows user, joins SwarmNet automatically with no invite code, and includes the PyQt window, Python runtime, tray libraries, Qt WebEngine runtime, and mesh program inside the one file. On an NVIDIA PC, first install may download GPU libraries once into the app folder. SwarmNetChat-windows.zip remains only as a fallback, and its Install SwarmNet Chat command runs the included SwarmNetChat.exe.
+          Update notification: existing 0.10.3 and 0.10.4 installs check shortly after launch, about 10 seconds, then every 6 hours. When 0.11.0 is found, the window shows the update downloading, then downloaded and checked with Restart when ready. The tray menu also changes to Restart to update. Manual Check for updates remains in the tray.
+
+          Install: download **SwarmNetChat.exe** and run it. That is the whole download: no unzip step. It installs for the current Windows user, joins SwarmNet automatically with no invite code, and includes the PyQt window, Python runtime, tray libraries, Qt WebEngine runtime, and mesh program inside the one file. On an NVIDIA PC, first install may download GPU libraries once into the app folder. Starting with 0.11.0, the big SwarmNetChat-windows.zip is no longer published. The public download is SwarmNetChat.exe plus update.json. The small SwarmNetChat-update-0.11.0.zip remains only as a transition payload for older updater and non-frozen installs that require update-zip fields in the manifest.
           EOF
           find release-assets -type f -print
           exe=$(find release-assets -name SwarmNetChat.exe -print -quit)
           windows_zip=$(find release-assets -name SwarmNetChat-windows.zip -print -quit)
+          test -z "$windows_zip"
           update_zip=$(find release-assets -name SwarmNetChat-update-0.11.0.zip -print -quit)
           update_json=$(find release-assets -name update.json -print -quit)
-          test -n "$exe" && test -n "$windows_zip" && test -n "$update_zip" && test -n "$update_json"
+          test -n "$exe" && test -n "$update_zip" && test -n "$update_json"
           python3 -c "import json,os,sys; m=json.load(open(sys.argv[1])); assert m.get('version')==os.environ['CHAT_VERSION'], m; assert m.get('flavor','chat')=='chat', m" "$update_json"
           if gh release view "$RELEASE_TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
             gh release edit "$RELEASE_TAG" --repo "$GH_REPO" \
@@ -649,7 +651,6 @@ jobs:
               --latest
             gh release upload "$RELEASE_TAG" --repo "$GH_REPO" --clobber \
               "$exe" \
-              "$windows_zip" \
               "$update_zip" \
               "$update_json"
           else
@@ -659,7 +660,6 @@ jobs:
               --notes-file release-notes.md \
               --latest \
               "$exe" \
-              "$windows_zip" \
               "$update_zip" \
               "$update_json"
           fi
