@@ -56,11 +56,11 @@ class OpenSwarmAlignmentTests(unittest.TestCase):
             finally:
                 serving.mesh_bin=real
     def test_lowcomm_assignment_and_adapter_shard_alignment(self):
-        a={'job_id':'j1','key':'k1','rank':0,'world_size':1,'stage_pins':['a'*16],'master_port':29500,'layer_start':0,'layer_end':8,'first':True,'last':True,'model':'org/model','dataset':'data/train.jsonl','seq_len':128,'micro_batch':1,'grad_accum':1,'steps':10,'lr':0.001,'lora_r':8,'lora_alpha':16,'save_every':5,'lora_targets':['q_proj'],'vram_cap_gb':8,'resume':False,'mode':'lowcomm','sync_every':25,'outer_lr':0.7,'outer_momentum':0.9}
+        a={'job_id':'j1','key':'k1','rank':0,'world_size':2,'stage_pins':['a'*16,'b'*16],'groups':2,'stages_per_group':1,'wire':'int8','master_port':29500,'layer_start':0,'layer_end':8,'first':True,'last':True,'model':'org/model','dataset':'data/train.jsonl','seq_len':128,'micro_batch':1,'grad_accum':1,'steps':10,'lr':0.001,'lora_r':8,'lora_alpha':16,'save_every':5,'lora_targets':['q_proj'],'vram_cap_gb':8,'resume':False,'mode':'lowcomm','sync_every':25,'outer_lr':0.7,'outer_momentum':0.9}
         out=meshlink.filter_mesh_response({'assignment':a})['assignment']
-        self.assertEqual(out['mode'],'lowcomm'); self.assertEqual(out['sync_every'],25)
+        self.assertEqual(out['mode'],'lowcomm'); self.assertEqual(out['sync_every'],25); self.assertEqual(out['groups'],2); self.assertEqual(out['stages_per_group'],1); self.assertEqual(out['wire'],'int8')
         state={'base_model.model.model.layers.2.q_proj.lora_A.weight':object(),'base_model.model.model.layers.5.q_proj.lora_A.weight':object()}
         shard=adapter.shard_adapter_state(state,2,4)
         self.assertEqual(list(shard),['base_model.model.model.layers.0.q_proj.lora_A.weight'])
-        self.assertTrue((ROOT/'swarmnet'/'swarmnet_core'/'trainer'/'lowcomm_trainer.py').exists())
+        self.assertTrue((ROOT/'swarmnet'/'swarmnet_core'/'trainer'/'merge.py').exists()); self.assertTrue((ROOT/'swarmnet'/'swarmnet_core'/'trainer'/'wire.py').exists()); self.assertFalse((ROOT/'swarmnet'/'swarmnet_core'/'trainer'/'lowcomm_trainer.py').exists())
         self.assertTrue((ROOT/'swarmnet'/'swarmnet_core'/'trainer'/'diloco.py').exists())

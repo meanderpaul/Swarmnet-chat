@@ -22,7 +22,13 @@ import sys
 import time
 from pathlib import Path
 
+import numpy as np
+
 from .control import Status, read_throttle
+from . import diloco
+from .merge import (ROUND_TIMEOUT_S, block_indices, check_ids, exchange_hub, exchange_worker, load_outer,
+                    recv_ids, rounds_for, save_outer, send_ids)
+from .wire import AsyncSender, dequantize_rows, quantize_rows, schedule
 
 CTX_MB = 450          # CUDA context isn't in torch's counters; add it for the dashboard
 
@@ -49,6 +55,12 @@ def main() -> None:
 def run(asg: dict, st: Status, throttle_file: str, work: Path) -> None:
     rank, world = asg["rank"], asg["world_size"]
     first, last = asg["first"], asg["last"]
+    # Low-communication training runs G pipeline groups of K stages side by side (G == 1: one ordinary pipeline).
+    # `rank` is global; inside its group this PC is stage `j` of `K`, and group number `g`.
+    G = max(1, int(asg.get("groups") or 1))
+    K = int(asg.get("stages_per_group") or world // G)
+    gi, j = divmod(rank, K)
+    H = max(1, int(asg.get("sync_every") or 50))
     job_dir = work / asg["job_id"]
     stage_dir = work / "stages" / f"{asg['model'].replace('/', '__')}_{asg['layer_start']}-{asg['layer_end']}_{int(first)}{int(last)}"
     ckpt_dir = job_dir / f"stage{rank}"
@@ -104,6 +116,7 @@ def run(asg: dict, st: Status, throttle_file: str, work: Path) -> None:
     head_w = extras.get("lm_head")
     lcfg = LoraConfig(r=asg["lora_r"], lora_alpha=asg["lora_alpha"], lora_dropout=0.05, bias="none",
                       target_modules=asg["lora_targets"], task_type="CAUSAL_LM")
+    torch.manual_seed(1234 + int(asg["layer_start"]))     # the same slice starts from the same LoRA weights in every group
     model = get_peft_model(base, lcfg)
     inner = model.base_model.model.model         # the decoder (…ForCausalLM.model)
     layers = list(inner.layers)
@@ -114,13 +127,13 @@ def run(asg: dict, st: Status, throttle_file: str, work: Path) -> None:
     st.set(detail="model loaded", vram_reserved_mb=vram_mb(),
            trainable_params=sum(p.numel() for p in params))
 
-    # ---- 3. join the other stages ----
+    # ---- 3. join the other stages (this group's pipeline) and, with several groups, the same stage of every group ----
     from .comm import Pipe
     addrs = asg.get("stage_addrs") or [asg["master_addr"]] * world
     if world > 1:
         st.set(phase="connecting", detail=f"connecting to {world - 1} other stage(s)")
-        print(f"[swarmnet] rank {rank}/{world}: SwarmNet link, stages at {addrs}, ports from {asg['master_port']}",
-              flush=True)
+        print(f"[swarmnet] rank {rank}/{world}: group {gi + 1}/{G} stage {j + 1}/{K}, stages at {addrs}, "
+              f"ports from {asg['master_port']}", flush=True)
     pins = [p for p in (asg.get("stage_pins") or []) if isinstance(p, str)]
     tunnel = None
     if world > 1 and len(pins) == world:                  # some stages are reached through the mesh program
@@ -130,28 +143,74 @@ def run(asg: dict, st: Status, throttle_file: str, work: Path) -> None:
         addrs = [a if isinstance(a, str) else "" for a in (asg.get("stage_addrs") or [""] * world)]
     else:
         pins = None
-    pipe = Pipe(rank, world, addrs, int(asg["master_port"]), asg["key"], pins=pins, tunnel=tunnel,
-                status=lambda msg: st.set(phase="connecting", detail=msg))
+    group_ranks = [gi * K + s_ for s_ in range(K)]
+    sync_ranks = [g_ * K + j for g_ in range(G)]
+    base_port = int(asg["master_port"])
+    g_base = base_port if G == 1 else base_port + 128 + gi * 16
+    s_base = base_port + 1024 + j * 32
+    allow = None
+    if tunnel is not None and G > 1:
+        # One allowance for both links: the mesh program keeps a single list per run.
+        mine = [g_base + j, s_base + gi]
+        others = {pins[r] for r in group_ranks + sync_ranks if r != rank and pins[r]}
+        if others:
+            tunnel.pipe_allow(mine, sorted(others))
+            allow = (mine, sorted(others))
+    pipe = Pipe(j, K, [addrs[r] for r in group_ranks], g_base, asg["key"],
+                pins=[pins[r] for r in group_ranks] if pins else None, tunnel=tunnel,
+                status=lambda msg: st.set(phase="connecting", detail=msg), allow=allow, owns_tunnel=(G == 1))
+    sync = None
+    if G > 1:
+        sync = Pipe(gi, G, [addrs[r] for r in sync_ranks], s_base, asg["key"],
+                    pins=[pins[r] for r in sync_ranks] if pins else None, tunnel=tunnel,
+                    status=lambda msg: st.set(phase="connecting", detail=msg), allow=allow)
+        sync.set_timeout(ROUND_TIMEOUT_S)
 
     def all_reduce(values, op):
         return pipe.all_reduce(values, op)
 
     # ---- 4. resume ----
     step, scale, good_steps = 0, 2.0 ** 12, 0
+    n_params = sum(p.numel() for p in params)
+    rep = hub = None
+    if G > 1:
+        def flat():
+            return torch.cat([p.detach().float().reshape(-1).cpu() for p in params]).numpy()
+
+        def load_flat(vec):
+            t = torch.from_numpy(np.ascontiguousarray(vec))
+            i = 0
+            with torch.no_grad():
+                for p in params:
+                    k = p.numel()
+                    p.copy_(t[i:i + k].view_as(p).to(p.device, p.dtype))
+                    i += k
+        rep = diloco.Replica(flat())
+        hub = diloco.Hub(n_params, asg.get("outer_lr", 0.7), asg.get("outer_momentum", 0.9)) if gi == 0 else None
     if asg.get("resume") and (ckpt_dir / "state.pt").exists():
         state = torch.load(ckpt_dir / "state.pt", map_location="cpu", weights_only=False)
         set_peft_model_state_dict(model, load_file(str(ckpt_dir / "adapter" / "adapter_model.safetensors"),
                                                    device="cuda:0"))
         opt.load_state_dict(state["optimizer"])
         step, scale = state["step"], state["scale"]
+        if G > 1:
+            load_outer(ckpt_dir, rep, hub)
+            load_flat(rep.anchor)
     agreed = int(all_reduce([step], "min")[0])
+    if sync is not None:
+        agreed = int(sync.all_reduce([agreed], "min")[0])
     if agreed != step:
+        if G > 1:
+            raise RuntimeError(f"the groups' checkpoints are out of step (this one is at {step}, the run at {agreed}); "
+                               "start the run fresh")
         st.set(detail=f"checkpoint mismatch: using step {agreed}")
         step = agreed
+    round_no = step // H if G > 1 else 0
+    last_sync = step
 
-    # ---- 5. data (first stage only) ----
+    # ---- 5. data (first stage only; in the other groups it arrives from the dataset PC, round by round) ----
     data = None
-    if first:
+    if first and gi == 0:
         st.set(phase="loading", detail="tokenizing dataset")
         data = PackedData(asg["model"], asg["dataset"], asg["seq_len"])
         st.set(detail=f"{len(data)} training blocks of {asg['seq_len']} tokens")
@@ -171,15 +230,59 @@ def run(asg: dict, st: Status, throttle_file: str, work: Path) -> None:
             h = checkpoint(fn, h, cos, sin, use_reentrant=False)
         return h
 
+    wire = asg.get("wire") if asg.get("wire") in ("fp16", "int8") else "fp16"
+    sender = AsyncSender()
+
     def send(t, direction, tag):
-        pipe.send_array(direction, t.detach().to("cpu").contiguous().numpy(), tag)
+        arr = t.detach().to("cpu").contiguous().numpy()
+        sender.submit(lambda: pipe.send_array(direction, arr, tag))
+
+    def send_act(t, direction, tag):
+        """Activations and gradients: fp16, or int8 + a scale per token row over a slow link."""
+        arr = t.detach().half().to("cpu").contiguous().numpy()
+        if wire == "int8":
+            def job():
+                q, sc = quantize_rows(arr)
+                pipe.send_array(direction, q, tag)
+                pipe.send_array(direction, sc, tag + ".s")
+            sender.submit(job)
+        else:
+            sender.submit(lambda: pipe.send_array(direction, arr, tag))
 
     def recv(shape, dtype, direction, tag):
         arr = pipe.recv_array(direction, tag, shape, dtype)
         return torch.from_numpy(arr.copy()).to(dev, non_blocking=True)
 
+    def recv_act(direction, tag):
+        if wire == "int8":
+            q = pipe.recv_array(direction, tag, act_shape, "int8")
+            sc = pipe.recv_array(direction, tag + ".s", act_shape[:-1] + (1,), "float16")
+            return torch.from_numpy(dequantize_rows(q, sc)).to(dev, non_blocking=True)
+        return recv(act_shape, "float16", direction, tag)
+
+    per_round = H * asg["grad_accum"]
+    total_rounds = rounds_for(asg["steps"], H)
+    vocab = int(base.config.vocab_size)
+    ids_round = None                              # this round's token ids (several groups only, first stage only)
+
+    def ids_for(r: int, rnd: int):
+        rows = [data.batch(i, mb).numpy().astype(np.int32) for i in block_indices(rnd, r, G, per_round)]
+        return np.stack(rows)
+
+    def next_round_ids(rnd: int):
+        """First stages only: the dataset PC sends every other group its token ids for round `rnd`."""
+        if rnd >= total_rounds:
+            return None
+        if gi == 0:
+            for r_ in range(1, G):
+                send_ids(sync, r_, rnd, ids_for(r_, rnd))
+            return ids_for(0, rnd)
+        return recv_ids(sync, rnd, per_round, mb, seq, vocab)
+
     # ---- 6. train ----
     model.train()
+    if G > 1 and first:
+        ids_round = next_round_ids(round_no)
     st.set(phase="training", detail="", step=step, total_steps=asg["steps"], vram_reserved_mb=vram_mb())
     while step < asg["steps"]:
         # Agree on throttle across all stages: paused if anyone is paused; duty = the lowest.
@@ -197,34 +300,44 @@ def run(asg: dict, st: Status, throttle_file: str, work: Path) -> None:
 
         t0 = time.time()
         loss_sum = 0.0
-        for m in range(asg["grad_accum"]):
-            idx = step * asg["grad_accum"] + m
-            if first:
-                ids = data.batch(idx, mb)
-                if not last:
-                    send(ids, "next", "ids")                 # the token ids travel with the activations
-                ids = ids.to(dev)
-                h_in = F.embedding(ids, embed_w)
+        accum = asg["grad_accum"]
+        pending: dict = {}                       # micro-batch -> (h_in, h, ids) kept until its backward pass
+        # 1F1B: warm up a few forwards, then alternate forward and backward, so stages work at the same time
+        # and the sends (on a background thread) overlap with compute.
+        for kind, m in schedule(j, K, accum):
+            if kind == "f":
+                idx = step * accum + m
+                if first:
+                    ids = (torch.from_numpy(ids_round[(step % H) * accum + m].astype(np.int64)) if G > 1
+                           else data.batch(idx, mb))
+                    if not last:
+                        send(ids, "next", "ids")                 # the token ids travel with the activations
+                    ids = ids.to(dev)
+                    h_in = F.embedding(ids, embed_w)
+                else:
+                    ids = recv((mb, seq), "int64", "prev", "ids")
+                    if not last:
+                        send(ids, "next", "ids")                 # the last stage needs them as labels
+                    h_in = recv_act("prev", "act").requires_grad_(True)
+                h = run_layers(h_in)
+                if last:
+                    logits = F.linear(final_norm(h), head_w).float()
+                    loss = F.cross_entropy(logits[:, :-1].reshape(-1, logits.size(-1)), ids[:, 1:].reshape(-1))
+                    loss_sum += loss.item()
+                    (loss * scale / accum).backward()
+                    del logits
+                    if not first:
+                        send_act(h_in.grad, "prev", "grad")
+                else:
+                    send_act(h, "next", "act")
+                    pending[m] = (h_in, h)
             else:
-                ids = recv((mb, seq), "int64", "prev", "ids")
-                if not last:
-                    send(ids, "next", "ids")                 # the last stage needs them as labels
-                h_in = recv(act_shape, "float16", "prev", "act").requires_grad_(True)
-            h = run_layers(h_in)
-            if last:
-                logits = F.linear(final_norm(h), head_w).float()
-                loss = F.cross_entropy(logits[:, :-1].reshape(-1, logits.size(-1)), ids[:, 1:].reshape(-1))
-                loss_sum += loss.item()
-                (loss * scale / asg["grad_accum"]).backward()
-                del logits
-                if not first:
-                    send(h_in.grad.half(), "prev", "grad")
-            else:
-                send(h.half(), "next", "act")
-                g = recv(act_shape, "float16", "next", "grad")
+                h_in, h = pending.pop(m)
+                g = recv_act("next", "grad")
                 torch.autograd.backward(h, g)
                 if not first:
-                    send(h_in.grad.half(), "prev", "grad")
+                    send_act(h_in.grad, "prev", "grad")
+        sender.flush()                                           # every send finished (or its error is raised here)
 
         # Loss scaling keeps fp16 gradients from underflowing; every stage must agree on skips.
         finite = all(torch.isfinite(p.grad).all().item() for p in params if p.grad is not None)
@@ -259,11 +372,33 @@ def run(asg: dict, st: Status, throttle_file: str, work: Path) -> None:
                loss=round(loss_sum / asg["grad_accum"], 4) if last and ok else st.data.get("loss"),
                tokens_per_s=round(tokens / (dt + extra), 1), loss_scale=scale)
 
-        if ok and (step % asg["save_every"] == 0 or step == asg["steps"]):
+        if G == 1 and ok and (step % asg["save_every"] == 0 or step == asg["steps"]):
             save(model, opt, step, scale, ckpt_dir, asg, get_peft_model_state_dict, torch)
+        elif G > 1 and ok and step != last_sync and (step % H == 0 or step == asg["steps"]):
+            # ---- merge round: share what this stage's LoRA slice learned with the same stage of every other group ----
+            last_sync = step
+            st.set(phase="syncing", detail=f"round {round_no + 1}/{total_rounds}: sharing this stage's update")
+            mine = (loss_sum / accum) if last else 0.0
+            blob = rep.make_update(flat())
+            if gi == 0:
+                step_blob, mean_loss = exchange_hub(sync, hub, blob, mine, n_params, round_no, G)
+            else:
+                step_blob, mean_loss = exchange_worker(sync, blob, mine, round_no)
+            load_flat(rep.apply_step(step_blob))
+            round_no += 1
+            if first:
+                ids_round = next_round_ids(round_no)
+            save(model, opt, step, scale, ckpt_dir, asg, get_peft_model_state_dict, torch)
+            save_outer(ckpt_dir, rep, hub, round_no)
+            st.set(phase="training", detail=f"round {round_no}/{total_rounds} merged",
+                   loss=round(mean_loss, 4) if last else st.data.get("loss"))
 
     pipe.barrier()
+    sender.close()
     pipe.close()
+    if sync is not None:
+        sync.barrier()
+        sync.close()
     st.set(phase="done", detail=f"adapter saved to {ckpt_dir / 'adapter'}")
 
 

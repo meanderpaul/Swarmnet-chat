@@ -17,7 +17,7 @@ Chat releases use their own version track. **Chat 0.10.1** is compatible with De
 
 Coin, staking, voting, and voice companion are deferred from Chat 0.10, not stubbed.
 
-Chat 0.10.1 also aligns the shared runtime with current Desktop/Core: open-swarm mesh membership, low-communication training assignments, and per-stage adapter shards for split serving. Desktop dashboard, coordinator, and panel code remain excluded.
+Chat 0.10.1 also aligns the shared runtime with current Desktop/Core: open-swarm mesh membership, low-communication pipeline-group training assignments with int8 wire and 1F1B scheduling, and per-stage adapter shards for split serving. Desktop dashboard, coordinator, and panel code remain excluded.
 
 ## Layout
 

@@ -13,6 +13,7 @@ import itertools
 import json
 import math
 import urllib.request
+import dataclasses
 from dataclasses import dataclass, field, asdict
 
 GB = 1024 ** 3
@@ -29,6 +30,7 @@ class TrainSettings:
     seq_len: int = 512
     micro_batch: int = 1
     lora_r: int = 16
+    grad_accum: int = 1               # micro-batches a pipeline keeps in flight (1F1B), so activations are kept for several
     cuda_context_gb: float = 0.55     # runtime context + workspace per process (name kept for saved settings)
 
     @property
@@ -83,6 +85,7 @@ class ModelShape:
 class MemoryModel:
     shape: ModelShape
     ts: TrainSettings
+    inflight: int = 1           # micro-batches a stage holds at once (1F1B: up to the number of stages)
 
     def per_layer_bytes(self) -> float:
         s, ts = self.shape, self.ts
@@ -90,7 +93,7 @@ class MemoryModel:
         norms = 2 * s.hidden * 2
         lora_params = sum(ts.lora_r * (a + b) for a, b in s.linears())
         lora_state = lora_params * 16                          # fp32 weight + grad + Adam m, v
-        saved_input = ts.micro_batch * ts.seq_len * s.hidden * 2   # checkpoint keeps layer input
+        saved_input = ts.micro_batch * ts.seq_len * s.hidden * 2 * self.inflight   # checkpoint keeps layer input
         return weights + norms + lora_state + saved_input
 
     def recompute_peak_bytes(self) -> float:
@@ -153,6 +156,8 @@ class Stage:
     last: bool
     need_gb: float
     budget_gb: float
+    group: int = 0          # low-communication training: which copy of the pipeline this stage belongs to
+    stage: int = 0          # and its position inside that copy
 
     @property
     def n_layers(self) -> int:
@@ -178,7 +183,9 @@ class Plan:
 
 def _split_for_order(mm: MemoryModel, order: list[NodeBudget]):
     """Return (stages, worst_utilisation) for a fixed node order, or None if it can't fit."""
-    L, n = mm.shape.layers, len(order)
+    n = len(order)
+    mm = dataclasses.replace(mm, inflight=max(1, min(int(mm.ts.grad_accum), n)))
+    L = mm.shape.layers
     per = mm.per_layer_bytes() * mm.ts.fragmentation
     caps = []
     for idx, nb in enumerate(order):
@@ -261,44 +268,58 @@ def make_plan(config: dict, nodes: list[NodeBudget], model_name: str = "",
     return plan
 
 
-def make_lowcomm_plan(config: dict, nodes: list[NodeBudget], model_name: str = "",
-                      ts: TrainSettings | None = None) -> Plan:
-    """Low-communication plan: every PC that fits the whole model trains its own copy and the copies are
-    merged now and then (DiLoCo style). Rank 0 reads the dataset, so it must be a PC that has it."""
+def make_group_plan(config: dict, nodes: list[NodeBudget], model_name: str = "",
+                    ts: TrainSettings | None = None) -> Plan:
+    """Low-communication plan: several copies of the layer-split pipeline ("groups") train side by side and only
+    merge now and then (DiLoCo style). Every group uses the same layer ranges, so stage j of each group holds the same
+    layers and can merge its LoRA slice with the others. A group may be a single PC when it holds the whole model.
+
+    The plan with the most groups wins (at least two). Fewer than two groups fit: the ordinary pipeline plan comes
+    back instead, with a note, so training still runs. Stage 0 of group 0 reads the dataset, so it is a PC with it."""
     ts = ts or TrainSettings()
-    shape = ModelShape.from_config(config)
-    mm = MemoryModel(shape, ts)
-    plan = Plan(False, "", model_name, round(shape.total_params() / 1e9, 2), settings=asdict(ts))
-    need = mm.stage_bytes(shape.layers, True, True) / GB
     able = [nb for nb in nodes if nb.can_train]
-    for nb in able:
-        plan.single_node.append({"node_id": nb.node_id, "name": nb.name, "need_gb": round(need, 2),
-                                 "budget_gb": round(nb.budget_gb, 2), "fits": need <= nb.budget_gb})
-    fits = [nb for nb in able if need <= nb.budget_gb]
-    if not able:
-        plan.message = "No training-capable nodes online."
-        return plan
-    if not fits:
-        plan.message = (f"Low-communication training needs the whole model on each PC: about {need:.1f} GB, and no "
-                        "PC offers that. Use the pipeline mode to split the model, pick a smaller model, "
-                        "or shorten seq_len.")
-        return plan
-    leaders = [nb for nb in fits if nb.can_lead]
-    if not leaders:
-        plan.message = ("Only PCs that joined over the internet can hold the whole model. One PC on your own "
-                        "network (with the data folder) must take part: it reads the dataset and merges the copies.")
-        return plan
-    lead = max(leaders, key=lambda x: x.budget_gb)
-    order = [lead] + sorted((nb for nb in fits if nb is not lead), key=lambda x: -x.budget_gb)
-    for i, nb in enumerate(order):
-        plan.stages.append(Stage(i, nb.node_id, nb.name, 0, shape.layers, i == 0, i == 0,
-                                 round(need, 2), round(nb.budget_gb, 2)))
-    skipped = len(able) - len(fits)
-    plan.ok = True
-    plan.settings["mode"] = "lowcomm"
-    plan.message = (f"Low-communication: {len(order)} PC(s) each train the whole model and merge every few steps "
-                    f"({need:.1f} GB each, only small int8 updates cross the internet)."
-                    + (f" {skipped} PC(s) are too small for the whole model and sit this one out." if skipped else ""))
+    plain = make_plan(config, nodes, model_name, ts)
+    best = None
+    for K in range(1, min(16, len(able) // 2) + 1):
+        if best is not None and len(able) // K <= best[0]:
+            break                       # more PCs per copy can't give more copies than we already have
+        for G in range(min(len(able) // K, 32), 1, -1):
+            if best is not None and G <= best[0]:
+                break
+            pool = sorted(able, key=lambda nb: (-nb.budget_gb, nb.node_id))[:G * K]
+            cols = [pool[c * G:(c + 1) * G] for c in range(K)]
+            virtual = [NodeBudget(f"col{c}", f"col{c}", min(nb.budget_gb for nb in col),
+                                  can_lead=any(nb.can_lead for nb in col)) for c, col in enumerate(cols)]
+            vp = make_plan(config, virtual, model_name, ts)
+            if not vp.ok:
+                continue
+            members = []                # members[i] = the PCs that hold pipeline stage i, one per group
+            for v in vp.stages:
+                col = cols[int(v.node_id[3:])]
+                members.append(sorted(col, key=lambda nb: (not nb.can_lead, -nb.budget_gb, nb.node_id)))   # near PCs first
+            stages = []
+            for gi in range(G):
+                for i, v in enumerate(vp.stages):
+                    nb = members[i][gi]
+                    stages.append(Stage(gi * K + i, nb.node_id, nb.name, v.layer_start, v.layer_end, i == 0, i == K - 1,
+                                        v.need_gb, round(nb.budget_gb, 2), group=gi, stage=i))
+            best = (G, K, stages, vp)
+            break
+    if best is None:
+        note = ("Low-communication training needs enough PCs for at least two copies of the pipeline "
+                "(each copy has to fit the model). Running as one ordinary pipeline for now. ")
+        plain.message = note + plain.message
+        plain.settings["groups"] = 1
+        return plain
+    G, K, stages, vp = best
+    plan = Plan(True, "", model_name, vp.total_params_b, single_node=vp.single_node, stages=stages,
+                settings=dict(vp.settings))
+    plan.settings.update(mode="groups", groups=G, stages_per_group=K)
+    left = len(able) - G * K
+    plan.message = (f"Low-communication: {G} copies of a {K}-PC pipeline" if K > 1 else
+                    f"Low-communication: {G} PCs each holding the whole model") + \
+        ", merged every few steps; only small int8 updates cross the internet." + \
+        (f" {left} PC(s) sit this one out." if left else "")
     return plan
 
 

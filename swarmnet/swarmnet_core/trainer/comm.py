@@ -33,7 +33,7 @@ CONNECT_MINUTES = 10                  # other stages may still be downloading/lo
 IO_TIMEOUT_S = 30 * 60                # a slow stage can take a while per micro-batch; never hang forever
 _FRAME = struct.Struct("!IQ")
 
-DTYPES = {"float16": np.float16, "float32": np.float32, "int64": np.int64}
+DTYPES = {"float16": np.float16, "float32": np.float32, "int64": np.int64, "int8": np.int8}
 
 
 class LinkError(RuntimeError):
@@ -100,7 +100,8 @@ class Pipe:
 
     def __init__(self, rank: int, world: int, addrs: list[str], base_port: int, key: str,
                  status: Callable[[str], None] | None = None, connect_minutes: float = CONNECT_MINUTES,
-                 pins: list[str] | None = None, tunnel=None):
+                 pins: list[str] | None = None, tunnel=None, allow: tuple | None = None,
+                 owns_tunnel: bool = True):
         """pins[r], when set, is stage r's mesh pin: that stage is reached through `tunnel` (a MeshLink:
         pipe_allow / pipe_open), so it can be on any network. This is the first choice. If a stage also has
         an address (it is on this network) and the tunnel can't reach it, the address is tried as a fallback.
@@ -111,6 +112,9 @@ class Pipe:
             raise ValueError(f"need {world} stage pins, got {len(pins)}")
         self.peers = [p or "" for p in (pins or [""] * world)]
         self.tunnel = tunnel
+        # allow: (ports, pins) already given to the mesh program for several links at once (it keeps one list per run);
+        # owns_tunnel: whether closing this link also closes the tunnel for the run.
+        self.allow, self.owns_tunnel = allow, owns_tunnel
         if any(self.peers[r] for r in range(world) if r != rank) and tunnel is None:
             raise ValueError("stages on the mesh need a tunnel")
         self.rank, self.world, self.addrs, self.base, self.key = rank, world, addrs, base_port, key
@@ -148,7 +152,7 @@ class Pipe:
             others = [self.peers[r] for r in range(self.world) if r != self.rank]
             lan_too = any(self.addrs[r] for r in range(self.world) if r != self.rank)
             mesh_only = all(others) and not lan_too
-            if any(others):
+            if any(others) and self.allow is None:
                 # Mesh peers reach this port through the tunnel, which dials loopback; allow only them.
                 self.tunnel.pipe_allow([port], [p for p in others if p])
             try:
@@ -330,5 +334,5 @@ class Pipe:
                     s.close()
                 except OSError:
                     pass
-        if self.tunnel is not None and any(self.peers):
+        if self.tunnel is not None and any(self.peers) and self.owns_tunnel:
             self.tunnel.pipe_close()

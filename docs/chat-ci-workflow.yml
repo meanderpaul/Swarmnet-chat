@@ -103,7 +103,8 @@ jobs:
             'chat_version.py','chat_installer.py','SwarmNetChat.cs','swarmnet.py',
             'requirements-node.txt','requirements-node-amd.txt','build-flavor.txt',
             'swarmnet_core\portal.py','swarmnet_core\roles.py','swarmnet_core\adapter.py',
-            'swarmnet_core\trainer\diloco.py','swarmnet_core\trainer\lowcomm_trainer.py','assets\swarmnet.ico'
+            'swarmnet_core\trainer\diloco.py','swarmnet_core\trainer\merge.py',
+            'swarmnet_core\trainer\wire.py','swarmnet_core\trainer\stage_trainer.py','assets\swarmnet.ico'
           )
           foreach ($rel in $required) {
             if (-not (Test-Path (Join-Path $pkg $rel))) { throw "Missing package file: $rel" }
@@ -190,7 +191,8 @@ jobs:
               'build-flavor.txt', 'chat_window.py', 'chat_state.py', 'chat_version.py',
               'swarmnet_core/roles.py', 'swarmnet_core/meshlink.py', 'swarmnet_core/node.py',
               'swarmnet_core/adapter.py', 'swarmnet_core/trainer/diloco.py',
-              'swarmnet_core/trainer/lowcomm_trainer.py',
+              'swarmnet_core/trainer/merge.py', 'swarmnet_core/trainer/wire.py',
+              'swarmnet_core/trainer/stage_trainer.py',
           }
           missing = required - names
           assert not missing, f'missing update files: {sorted(missing)}'
@@ -290,7 +292,7 @@ jobs:
           - Training progress from real coordinator job metrics, or signed public aggregate counts when only the mesh aggregate is reachable.
           - Connector alignment with mesh-first Core, including coordinator peering and pin-addressed pipe tunnel support in the bundled mesh program.
           - Open-swarm mesh membership with no invite prompt on a fresh install.
-          - Shared runtime alignment for low-communication training assignments and per-stage adapter shards in split serving.
+          - Shared runtime alignment for low-communication pipeline-group training assignments with int8 wire and 1F1B scheduling and per-stage adapter shards in split serving.
           - Chat-only package flavor guard. The package contains no Dashboard, coordinator, or panel files.
 
           Coin, staking, voting, and voice companion are deferred from Chat 0.10, not stubbed.

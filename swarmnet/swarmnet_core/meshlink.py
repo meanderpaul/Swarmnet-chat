@@ -279,7 +279,12 @@ def clean_mesh_assignment(a) -> dict:
     ls, le = _int(a.get("layer_start"), 0, 4096, "layer_start"), _int(a.get("layer_end"), 1, 4096, "layer_end")
     if le <= ls:
         raise ValueError("bad layer range")
+    groups = _int(a.get("groups", 1), 1, 32, "groups")
+    per = _int(a.get("stages_per_group", world // groups if world % groups == 0 else world), 1, 16, "stages_per_group")
+    if groups * per != world:
+        raise ValueError("groups x stages_per_group must equal world_size")
     return {
+        "groups": groups, "stages_per_group": per,
         "job_id": a["job_id"], "key": a["key"], "rank": rank, "world_size": world,
         "master_addr": "", "stage_addrs": [""] * world, "stage_pins": list(pins), "route": "mesh",
         "master_port": _int(a.get("master_port"), 1024, 65000, "master_port"),
@@ -289,6 +294,7 @@ def clean_mesh_assignment(a) -> dict:
         "grad_accum": _int(a.get("grad_accum"), 1, 4096, "grad_accum"), "steps": _int(a.get("steps"), 1, 10_000_000, "steps"),
         "lr": _flt(a.get("lr"), 1e-9, 1.0, "lr"), "lora_r": _int(a.get("lora_r"), 1, 512, "lora_r"),
         "lora_alpha": _int(a.get("lora_alpha"), 1, 2048, "lora_alpha"), "save_every": _int(a.get("save_every"), 1, 1_000_000, "save_every"),
+        "wire": a.get("wire") if a.get("wire") in ("fp16", "int8") else "fp16",
         "mode": a.get("mode") if a.get("mode") in ("pipeline", "lowcomm") else "pipeline",
         "sync_every": _int(a.get("sync_every", 50), 1, 100000, "sync_every"),
         "outer_lr": _flt(a.get("outer_lr", 0.7), 0.001, 4.0, "outer_lr"),
