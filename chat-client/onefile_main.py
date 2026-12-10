@@ -292,7 +292,7 @@ def self_test(app: Path) -> int:
     return 0 if ok else 1
 
 
-def apply_update(target: Path) -> int:
+def apply_update(target: Path, open_window: bool = False) -> int:
     """Run from the staged new exe: replace the installed exe, then launch it."""
     time.sleep(4)
     app = target.parent
@@ -307,7 +307,7 @@ def apply_update(target: Path) -> int:
         except OSError:
             time.sleep(1)
     extract_runtime(app)
-    subprocess.Popen([str(target), "--background"], cwd=str(app),
+    subprocess.Popen([str(target)] + ([] if open_window else ["--background"]), cwd=str(app),
                      env=dict(os.environ, SWARMNET_CHAT_APP_DIR=str(app)),
                      creationflags=subprocess.DETACHED_PROCESS if sys.platform == "win32" else 0)
     return 0
@@ -353,7 +353,7 @@ def main(argv=None) -> int:
         from pip._internal.cli.main import main as pip_main
         return int(pip_main(argv[1:]) or 0)
     if argv[:1] == ["--apply-update"]:
-        return apply_update(Path(argv[1]))
+        return apply_update(Path(argv[1]), open_window="--open" in argv[2:])
 
     ap = argparse.ArgumentParser(prog="SwarmNetChat")
     ap.add_argument("--background", action="store_true")

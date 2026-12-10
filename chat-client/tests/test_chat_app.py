@@ -425,3 +425,16 @@ class NodeCrashLoopTests(TempData):
         g.step()
         self.assertEqual(g.failures, 2)
         self.assertGreaterEqual(g.next_retry_at, time.time() + 29)
+
+
+class UpdateOnLaunchTests(TempData):
+    def test_ready_update_applies_on_relaunch(self):
+        app = mock.Mock()
+        app.updater.view.return_value = {"ready": True, "version": "0.10.3"}
+        app.updater.install.return_value = {"version": "0.10.3"}
+        app.updater.restart_command.return_value = ["SwarmNetChat.exe"]
+        with mock.patch("chat_update.relaunch_later") as relaunch:
+            self.assertTrue(chat_app.apply_ready_update_on_launch(app, background=False))
+        app.updater.install.assert_called_once()
+        app.updater.restart_command.assert_called_once_with(open_window=True)
+        relaunch.assert_called_once()

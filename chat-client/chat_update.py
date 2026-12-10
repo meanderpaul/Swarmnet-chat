@@ -35,7 +35,7 @@ MANIFEST_URL = f"https://github.com/{DOWNLOADS_REPO}/releases/latest/download/up
 ASSET_URL = f"https://github.com/{DOWNLOADS_REPO}/releases/download/v{{version}}/{{file}}"
 ALLOWED_HOSTS = ("github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com")
 CHECK_EVERY = 6 * 3600
-FIRST_CHECK_AFTER = 120
+FIRST_CHECK_AFTER = 10
 RETRY_AFTER = 1800
 MAX_MANIFEST = 16 * 1024
 MAX_EXE = 250 * 2**20
@@ -205,7 +205,7 @@ class Updater(threading.Thread):
             tmp.replace(self.pkg)
             self.meta.write_text(json.dumps({"version": version, "sha256": sha}))
             self._set("ready", version)
-            self.log(f"update {version} downloaded and checked; waiting for the person to restart")
+            self.log(f"update {version} downloaded and checked; ready to apply on restart or next launch")
             return "ready"
         except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
             self._set("failed", error=f"{type(e).__name__}: {e}"[:200])
@@ -241,13 +241,14 @@ class Updater(threading.Thread):
         self.log(f"installed {result['version']}: {len(result['changed'])} files changed")
         return result
 
-    def restart_command(self) -> list[str]:
+    def restart_command(self, open_window: bool = False) -> list[str]:
         if self.frozen:
             staged = self.app / "SwarmNetChat.update-staged.exe"
             if staged.exists():
-                return [str(staged), "--apply-update", str(self.app / "SwarmNetChat.exe")]
-            return [sys.executable, "--background"]
-        return [sys.executable, str(self.app / "chat_app.py"), "--background"]
+                cmd = [str(staged), "--apply-update", str(self.app / "SwarmNetChat.exe")]
+                return cmd + (["--open"] if open_window else [])
+            return [sys.executable] + ([] if open_window else ["--background"])
+        return [sys.executable, str(self.app / "chat_app.py")] + ([] if open_window else ["--background"])
 
 
 def relaunch_later(cmd: list[str], cwd: Path, delay: float = 4.0) -> None:

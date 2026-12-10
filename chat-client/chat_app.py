@@ -722,6 +722,21 @@ class App:
         self.icon.run()
 
 
+def apply_ready_update_on_launch(app, background: bool) -> bool:
+    """A checked update applies on quit/relaunch without a manual reinstall."""
+    if not app.updater.view()["ready"]:
+        return False
+    try:
+        from chat_update import relaunch_later
+        result = app.updater.install()
+        log(f"applying checked update {result.get('version', '')} on launch")
+        relaunch_later(app.updater.restart_command(open_window=not background), APP)
+        return True
+    except Exception as e:
+        log(f"update apply on launch failed, continuing current version: {e!r}")
+        return False
+
+
 def main() -> None:
     background = "--background" in sys.argv
     if "--quit" in sys.argv:
@@ -737,6 +752,8 @@ def main() -> None:
         return
     (data_dir() / "app.pid").write_text(str(os.getpid()))
     log(f"SwarmNet Chat starting from {APP}")
+    if apply_ready_update_on_launch(app, background):
+        return
     app.run(background)
 
 
