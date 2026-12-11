@@ -1,0 +1,537 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#141B2D">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>SwarmNet Chat</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon-192.png" type="image/png">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<style>
+:root{
+  color-scheme:dark;
+  --ink:#141B2D; --slate:#1E2740; --line:#2B3656; --mist:#DCE3F2; --muted:#8A96B3;
+  --amber:#F2B84B; --teal:#5CC8B8; --danger:#F29B8B;
+  --display:"Bahnschrift","DIN Alternate","Segoe UI",system-ui,sans-serif;
+  --text:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+  --mono:"Cascadia Mono","Consolas",ui-monospace,monospace;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{height:100%}
+body{margin:0;background:var(--ink);color:var(--mist);font:16px/1.6 var(--text);display:flex;flex-direction:column;height:100dvh;overflow:hidden}
+button{font:500 15px var(--display);letter-spacing:.01em;cursor:pointer;border-radius:8px;padding:10px 16px;border:1px solid var(--line);background:transparent;color:var(--mist);min-height:44px}
+button:active{border-color:var(--muted)}
+button:focus-visible,textarea:focus-visible,input:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
+button:disabled{opacity:.45;cursor:default}
+header{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;padding:calc(8px + env(safe-area-inset-top)) 12px 8px;border-bottom:1px solid var(--line);position:relative;z-index:8;background:var(--ink)}
+.iconbtn{width:44px;height:44px;padding:0;border-radius:50%;display:grid;place-items:center;border-color:transparent;font-size:22px;line-height:1;flex:none}
+.mark{font:600 22px/1 var(--display);letter-spacing:-.01em}
+.swarm{width:30px;height:30px;position:relative;flex:none}
+.swarm i{position:absolute;width:5px;height:5px;border-radius:50%;background:var(--muted);left:12px;top:12px;transition:transform .9s cubic-bezier(.3,.7,.2,1),background-color .6s}
+#status{order:5;width:100%;padding:0 4px 2px;color:var(--muted);font:400 13px/1.35 var(--display);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+header .spacer{flex:1}
+#scrim{position:fixed;inset:0;z-index:19;background:rgba(5,8,15,.58);opacity:0;pointer-events:none;transition:opacity .25s ease}
+#scrim.open{opacity:1;pointer-events:auto}
+#drawer{position:fixed;inset:0 auto 0 0;width:min(360px,88vw);z-index:20;background:#1A2338;border-right:1px solid var(--line);box-shadow:18px 0 45px rgba(0,0,0,.38);transform:translateX(-105%);transition:transform .28s ease;display:flex;flex-direction:column;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)}
+#drawer.open{transform:translateX(0)}
+.drawerhead{display:flex;align-items:center;gap:10px;padding:12px 16px 8px}
+.drawerhead .mark{flex:1}
+.drawerbody{overflow-y:auto;padding:6px 12px 16px;flex:1;-webkit-overflow-scrolling:touch}
+.drawerfoot{border-top:1px solid var(--line);padding:12px 16px;color:var(--muted);font-size:13px}
+.drawer h2{font:600 13px/1.2 var(--display);letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:20px 4px 8px}
+.drawer .wide{width:100%;text-align:left;background:var(--slate)}
+#chatSearch{width:100%;min-height:44px;background:#11182A;color:var(--mist);border:1px solid var(--line);border-radius:999px;padding:10px 14px;font:16px var(--text)}
+#conversationList{display:flex;flex-direction:column;gap:3px;margin-top:8px}
+.chatrow{display:flex;align-items:center;gap:2px;border-radius:14px;padding:3px 4px 3px 10px;color:var(--mist)}
+.chatrow.active{background:#0D1322}
+.chatrow .title{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left;border:0;padding:8px 2px}
+.chatrow .mini{min-height:40px;padding:6px 8px;font-size:12px;border-color:transparent;color:var(--muted)}
+.detailcard{background:#141D31;border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin:8px 0;color:var(--mist);font-size:14px;line-height:1.45}
+.detailcard strong{display:block;font-family:var(--display);margin-bottom:3px}
+.detailcard p{margin:4px 0;color:var(--muted);white-space:pre-line}
+.detailcard button{margin-top:8px}
+.inlineform{display:none;gap:8px;margin:8px 0}
+.inlineform.on{display:flex;flex-direction:column}
+.inlineform input{background:#11182A;color:var(--mist);border:1px solid var(--line);border-radius:10px;padding:11px;font:16px var(--text);min-height:44px}
+.contextline{color:var(--muted);font-size:13px;margin:8px 4px}
+main{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch}
+#log{max-width:760px;margin:0 auto;padding:24px 16px 12px;display:flex;flex-direction:column;gap:20px}
+.empty{color:var(--muted);margin-top:10vh}
+.empty h1{font:600 32px/1.15 var(--display);color:var(--mist);margin:0 0 10px;letter-spacing:-.015em}
+.empty p{margin:0;max-width:52ch}
+.msg{white-space:pre-wrap;word-wrap:break-word;overflow-wrap:anywhere;max-width:92%}
+.msg.user{align-self:flex-end;background:var(--slate);border-right:3px solid var(--amber);padding:10px 14px;border-radius:8px 2px 2px 8px}
+.msg.assistant{align-self:flex-start}
+.msg.pending{color:var(--muted)}
+.msg.error{color:var(--danger)}
+.msg pre{white-space:pre;overflow-x:auto;background:#0F1524;border:1px solid var(--line);border-radius:8px;padding:12px 14px;font:13px/1.5 var(--mono);margin:8px 0;max-width:calc(100vw - 32px)}
+footer{border-top:1px solid var(--line);padding:10px 12px calc(10px + env(safe-area-inset-bottom));background:var(--ink)}
+.composer{max-width:720px;margin:0 auto;display:flex;gap:8px;align-items:flex-end}
+textarea{flex:1;min-width:0;resize:none;min-height:48px;max-height:160px;background:var(--slate);color:var(--mist);border:1px solid var(--line);border-radius:10px;padding:12px 14px;font:16px/1.5 var(--text)}
+textarea::placeholder{color:var(--muted)}
+#send{background:var(--amber);color:#1A1405;border-color:var(--amber);font-weight:600;min-width:72px}
+.hint{max-width:720px;margin:6px auto 0;color:var(--muted);font-size:12px;line-height:1.4}
+#note{max-width:720px;margin:0 auto 8px;color:var(--danger);font-size:13px}
+#note:empty{display:none}
+#pairing{position:fixed;inset:0;z-index:40;display:none;place-items:center;padding:20px;background:rgba(8,12,22,.82)}
+#pairing.open{display:grid}
+.paircard{width:min(420px,100%);background:#1A2338;border:1px solid var(--line);border-radius:18px;padding:24px;box-shadow:0 24px 70px rgba(0,0,0,.45)}
+.paircard h1{font:600 28px/1.15 var(--display);margin:14px 0 8px}
+.paircard p{color:var(--muted);margin:0 0 18px}
+.paircard label{display:block;font:600 13px var(--display);letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin-bottom:7px}
+#pin{width:100%;min-height:58px;text-align:center;letter-spacing:.32em;background:#11182A;color:var(--mist);border:1px solid var(--line);border-radius:12px;padding:10px;font:600 26px var(--mono)}
+#pairButton{width:100%;margin-top:12px;background:var(--amber);color:#1A1405;border-color:var(--amber);font-weight:700}
+#pairError{min-height:22px;color:var(--danger);font-size:14px;margin:10px 0 0}
+@media (min-width:721px){#status{order:0;width:auto;flex:1;padding:0}.msg{max-width:68ch}footer{padding-left:20px;padding-right:20px}}
+@media (prefers-reduced-motion:reduce){.swarm i,#drawer,#scrim{transition:none}}
+</style>
+</head>
+<body>
+<header>
+  <button id="menuButton" class="iconbtn" type="button" aria-label="Open menu" aria-controls="drawer" aria-expanded="false">&#9776;</button>
+  <div class="swarm" id="swarm" aria-hidden="true"></div>
+  <span class="mark">SwarmNet</span>
+  <span class="spacer"></span>
+  <button id="newchatTop" class="iconbtn" type="button" aria-label="New chat" title="New chat">&#9998;</button>
+  <span id="status" role="status">Checking the bridge…</span>
+</header>
+
+<div id="scrim"></div>
+<aside id="drawer" class="drawer" aria-label="Chats and SwarmNet details" aria-hidden="true">
+  <div class="drawerhead">
+    <div class="swarm drawer-swarm" aria-hidden="true"></div>
+    <span class="mark">SwarmNet</span>
+    <button id="drawerClose" class="iconbtn" type="button" aria-label="Close menu">&times;</button>
+  </div>
+  <div class="drawerbody">
+    <button id="newchat" class="wide" type="button">+ New chat</button>
+    <h2>Chats</h2>
+    <input id="chatSearch" type="search" placeholder="Search chats" aria-label="Search chats">
+    <div id="conversationList" role="list"></div>
+    <div class="inlineform" id="renameForm">
+      <input id="renameTitle" aria-label="Chat title" maxlength="80">
+      <button id="renameSave" type="button">Save title</button>
+    </div>
+    <h2>Details</h2>
+    <div class="detailcard"><strong>Connection</strong><p id="detailConnection">Checking the bridge…</p></div>
+    <div class="detailcard">
+      <strong>This phone</strong>
+      <p>Chat only. This phone runs no node agent and contributes no GPU, CPU, or RAM. Saved chats stay in this browser on this phone.</p>
+      <button id="unpair" type="button">Unpair this phone</button>
+    </div>
+  </div>
+  <div class="drawerfoot">SwarmNet Chat mobile</div>
+</aside>
+
+<main id="scroller">
+  <div id="log" aria-live="polite"></div>
+</main>
+
+<footer>
+  <div id="note" role="alert"></div>
+  <div class="composer">
+    <textarea id="prompt" rows="1" placeholder="Message SwarmNet" aria-label="Message"></textarea>
+    <button id="send" type="button">Send</button>
+  </div>
+  <div class="hint">Answers come from the swarm through your coordinator PC. The PC answering can read your message, so leave out anything private.</div>
+</footer>
+
+<section id="pairing" aria-label="Pair this phone" aria-modal="true" role="dialog">
+  <form class="paircard" id="pairForm">
+    <div class="swarm pair-swarm" aria-hidden="true"></div>
+    <h1>Pair this phone</h1>
+    <p>Enter the six digit PIN shown where the mobile bridge is running on your coordinator PC. This phone will remember the pairing.</p>
+    <label for="pin">Pairing PIN</label>
+    <input id="pin" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" aria-describedby="pairError">
+    <button id="pairButton" type="submit">Pair phone</button>
+    <p id="pairError" role="alert"></p>
+  </form>
+</section>
+
+<script>
+const $ = id => document.getElementById(id);
+const STORE_KEY = 'swarmnet-mobile-chats-v1';
+const MAX_BODY = 240000;
+let conversations = [];
+let currentId = null;
+let renameId = null;
+let paired = false;
+let swarmStatus = null;
+let controller = null;
+
+function makeDots(el) {
+  const dots = [];
+  for (let i = 0; i < 7; i++) { const d = document.createElement('i'); el.append(d); dots.push(d); }
+  return dots;
+}
+const dotGroups = [makeDots($('swarm')), makeDots(document.querySelector('.drawer-swarm')), makeDots(document.querySelector('.pair-swarm'))];
+function arrange(state) {
+  dotGroups.flat().forEach((d, allIndex) => {
+    const i = allIndex % 7;
+    let x, y;
+    if (state === 'ready') {
+      const a = i / 6 * Math.PI * 2;
+      x = i === 0 ? 0 : Math.cos(a) * 7; y = i === 0 ? 0 : Math.sin(a) * 7;
+    } else if (state === 'waiting') {
+      const a = i / 7 * Math.PI * 2 + .4;
+      x = Math.cos(a) * 10; y = Math.sin(a) * 8;
+    } else {
+      x = ((i * 37) % 23) - 11; y = ((i * 19) % 21) - 10;
+    }
+    d.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px)`;
+    d.style.backgroundColor = state === 'ready' ? 'var(--teal)' : state === 'down' ? '#5A6480' : 'var(--muted)';
+  });
+}
+arrange('waiting');
+
+function newId() {
+  return crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2);
+}
+function cleanConversation(row) {
+  if (!row || typeof row !== 'object') return null;
+  const messages = Array.isArray(row.messages) ? row.messages.filter(m =>
+    m && ['system','user','assistant'].includes(m.role) && typeof m.content === 'string'
+  ).map(m => ({role:m.role, content:m.content})) : [];
+  return {
+    id: typeof row.id === 'string' && row.id ? row.id : newId(),
+    title: typeof row.title === 'string' && row.title.trim() ? row.title.slice(0,80) : 'New chat',
+    customTitle: !!row.customTitle,
+    messages,
+    updatedAt: Number(row.updatedAt) || Date.now()
+  };
+}
+function loadChats() {
+  try {
+    const data = JSON.parse(localStorage.getItem(STORE_KEY) || '{}');
+    conversations = (Array.isArray(data.conversations) ? data.conversations : []).map(cleanConversation).filter(Boolean);
+    currentId = data.currentId;
+  } catch (e) { conversations = []; }
+  conversations.sort((a,b) => b.updatedAt - a.updatedAt);
+  if (!conversations.length) conversations = [{id:newId(), title:'New chat', customTitle:false, messages:[], updatedAt:Date.now()}];
+  if (!conversations.some(c => c.id === currentId)) currentId = conversations[0].id;
+}
+function saveChats() {
+  try { localStorage.setItem(STORE_KEY, JSON.stringify({currentId, conversations})); }
+  catch (e) { $('note').textContent = 'This phone browser could not save the chat. The chat is still on screen.'; }
+}
+function current() { return conversations.find(c => c.id === currentId) || conversations[0]; }
+function touch(row) {
+  row.updatedAt = Date.now();
+  if (!row.customTitle) {
+    const first = row.messages.find(m => m.role === 'user');
+    row.title = first ? first.content.replace(/\s+/g,' ').trim().slice(0,54) || 'New chat' : 'New chat';
+  }
+  conversations.sort((a,b) => b.updatedAt - a.updatedAt);
+  saveChats(); renderConversationList();
+}
+
+function renderText(el, text) {
+  el.textContent = '';
+  const parts = String(text || '').split(/```/);
+  parts.forEach((part, i) => {
+    if (i % 2) {
+      const m = /^([\w+#-]*)\n/.exec(part);
+      const pre = document.createElement('pre');
+      pre.textContent = (m ? part.slice(m[0].length) : part).replace(/\n$/, '');
+      el.append(pre);
+    } else {
+      if (i > 0) part = part.replace(/^\n+/, '');
+      if (i < parts.length - 1) part = part.replace(/\n+$/, '');
+      if (part) el.append(document.createTextNode(part));
+    }
+  });
+}
+function scrollBottom() { $('scroller').scrollTop = $('scroller').scrollHeight; }
+function addMessage(role, text, extra = '') {
+  $('empty')?.remove();
+  const d = document.createElement('div');
+  d.className = 'msg ' + role + (extra ? ' ' + extra : '');
+  renderText(d, text);
+  $('log').append(d); scrollBottom();
+  return d;
+}
+function renderMessages() {
+  $('log').textContent = '';
+  const visible = current().messages.filter(m => m.role !== 'system');
+  if (!visible.length) {
+    const empty = document.createElement('div');
+    empty.className = 'empty'; empty.id = 'empty';
+    const h = document.createElement('h1'); h.textContent = 'Ask the swarm.';
+    const p = document.createElement('p');
+    p.textContent = 'Answers come from a model running on PCs in the SwarmNet network. Saved chats stay on this phone. Open the menu for other chats and connection details.';
+    empty.append(h,p); $('log').append(empty); return;
+  }
+  visible.forEach(m => addMessage(m.role === 'user' ? 'user' : 'assistant', m.content));
+  scrollBottom();
+}
+function renderConversationList() {
+  const list = $('conversationList');
+  const q = $('chatSearch').value.trim().toLowerCase();
+  list.textContent = '';
+  const rows = conversations.filter(row => !q ||
+    row.title.toLowerCase().includes(q) ||
+    row.messages.some(m => m.content.toLowerCase().includes(q)));
+  if (!rows.length) {
+    const p = document.createElement('p'); p.className = 'contextline';
+    p.textContent = q ? 'No chats match that search.' : 'No saved chats yet.';
+    list.append(p); return;
+  }
+  rows.forEach(row => {
+    const wrap = document.createElement('div');
+    wrap.className = 'chatrow' + (row.id === currentId ? ' active' : '');
+    wrap.setAttribute('role','listitem');
+    const title = document.createElement('button');
+    title.type = 'button'; title.className = 'title'; title.textContent = row.title || 'Chat'; title.title = row.title || 'Chat';
+    title.onclick = () => { if (!controller) selectConversation(row.id); };
+    const rename = document.createElement('button');
+    rename.type = 'button'; rename.className = 'mini'; rename.textContent = 'Rename';
+    rename.onclick = () => {
+      renameId = row.id; $('renameTitle').value = row.title || '';
+      $('renameForm').classList.add('on'); $('renameTitle').focus(); $('renameTitle').select();
+    };
+    const remove = document.createElement('button');
+    remove.type = 'button'; remove.className = 'mini'; remove.textContent = '×';
+    remove.setAttribute('aria-label', 'Delete ' + (row.title || 'chat'));
+    remove.onclick = () => {
+      if (controller || !confirm('Delete this chat from this phone?')) return;
+      conversations = conversations.filter(c => c.id !== row.id);
+      if (!conversations.length) conversations = [{id:newId(), title:'New chat', customTitle:false, messages:[], updatedAt:Date.now()}];
+      if (currentId === row.id) currentId = conversations[0].id;
+      saveChats(); renderConversationList(); renderMessages();
+    };
+    wrap.append(title, rename, remove); list.append(wrap);
+  });
+}
+function selectConversation(id, close = true) {
+  currentId = id; $('note').textContent = '';
+  $('renameForm').classList.remove('on');
+  saveChats(); renderConversationList(); renderMessages();
+  if (close) setDrawer(false);
+}
+function newChat() {
+  if (controller) return;
+  const row = {id:newId(), title:'New chat', customTitle:false, messages:[], updatedAt:Date.now()};
+  conversations.unshift(row); currentId = row.id;
+  saveChats(); renderConversationList(); renderMessages(); setDrawer(false); $('prompt').focus();
+}
+function setDrawer(open) {
+  $('drawer').classList.toggle('open', open);
+  $('scrim').classList.toggle('open', open);
+  $('drawer').setAttribute('aria-hidden', open ? 'false' : 'true');
+  $('menuButton').setAttribute('aria-expanded', open ? 'true' : 'false');
+  $('menuButton').setAttribute('aria-label', open ? 'Close menu' : 'Open menu');
+  if (open) renderConversationList();
+}
+
+async function readError(response, fallback) {
+  try {
+    const data = await response.json();
+    return data.error || data.message || fallback;
+  } catch (e) { return fallback; }
+}
+function showPairing(message = '') {
+  paired = false; swarmStatus = null;
+  $('pairing').classList.add('open');
+  $('pairError').textContent = message;
+  $('status').textContent = 'Pair this phone to chat';
+  $('detailConnection').textContent = 'This phone is not paired yet.';
+  arrange('waiting');
+  setTimeout(() => $('pin').focus(), 50);
+}
+function hidePairing() {
+  paired = true;
+  $('pairing').classList.remove('open');
+  $('pairError').textContent = ''; $('pin').value = '';
+}
+async function checkSession() {
+  try {
+    const r = await fetch('/api/session', {cache:'no-store'});
+    const data = await r.json();
+    if (data.paired) { hidePairing(); await refreshStatus(); }
+    else showPairing();
+  } catch (e) {
+    $('status').textContent = 'The mobile bridge is not answering';
+    $('detailConnection').textContent = 'Start the mobile bridge on the coordinator PC, then reload this page.';
+    arrange('down');
+  }
+}
+function statusLine(s) {
+  if (!s || !s.connected) return 'Coordinator not answering';
+  const count = Number.isInteger(s.nodes_online) ? ` · ${s.nodes_online} ${s.nodes_online === 1 ? 'node' : 'nodes'} online` : '';
+  const model = s.model_available ? 'Model ready' :
+    s.model_state === 'loading' ? 'Model loading' :
+    s.model_state === 'not_serving' ? 'No model serving yet' : 'Model unavailable';
+  return `Connected${count} · ${model}`;
+}
+async function refreshStatus() {
+  if (!paired) return null;
+  try {
+    const r = await fetch('/api/status', {cache:'no-store'});
+    if (r.status === 401) { showPairing('This phone needs to pair again.'); return null; }
+    if (!r.ok) throw new Error('status');
+    swarmStatus = await r.json();
+  } catch (e) {
+    swarmStatus = {connected:false, nodes_online:null, model_available:false, model_state:'coordinator_down',
+      message:'The mobile bridge is not answering. Check that it is still running on the coordinator PC.'};
+  }
+  $('status').textContent = statusLine(swarmStatus);
+  $('detailConnection').textContent = statusLine(swarmStatus) + '\n' + (swarmStatus.message || '');
+  arrange(swarmStatus.model_available ? 'ready' : swarmStatus.connected ? 'waiting' : 'down');
+  return swarmStatus;
+}
+
+function setBusy(busy) {
+  $('send').textContent = busy ? 'Stop' : 'Send';
+  $('newchat').disabled = busy; $('newchatTop').disabled = busy;
+}
+async function send() {
+  if (controller) { controller.abort(); return; }
+  if (!paired) { showPairing(); return; }
+  const text = $('prompt').value.trim();
+  if (!text) return;
+
+  const fresh = await refreshStatus();
+  if (!fresh) return;
+  if (!fresh.connected) { $('note').textContent = fresh.message; return; }
+  if (!fresh.model_available) {
+    $('note').textContent = fresh.model_state === 'loading'
+      ? 'The model is still loading. Give it a moment, then send again.'
+      : 'No model is being served yet. Start serving on the coordinator PC, then send again.';
+    return;
+  }
+
+  const row = current();
+  row.messages.push({role:'user', content:text});
+  const body = JSON.stringify({messages:row.messages, stream:true});
+  if (new TextEncoder().encode(body).length > MAX_BODY) {
+    row.messages.pop();
+    $('note').textContent = 'This chat is too long to send. Start a new chat and ask there.';
+    return;
+  }
+  $('note').textContent = ''; $('prompt').value = ''; grow();
+  addMessage('user', text); touch(row);
+  const out = addMessage('assistant', 'Thinking…', 'pending');
+  controller = new AbortController(); setBusy(true);
+  let answer = '', sawDone = false, streamError = '';
+  try {
+    const r = await fetch('/api/chat', {
+      method:'POST', signal:controller.signal,
+      headers:{'Content-Type':'application/json', 'X-SwarmNet-Mobile':'1'},
+      body
+    });
+    if (r.status === 401) { row.messages.pop(); touch(row); out.remove(); showPairing('This phone needs to pair again.'); return; }
+    if (!r.ok) throw new Error(await readError(r, 'The model did not answer. Try again.'));
+    if (!r.body) throw new Error('The reply stream did not start. Try again.');
+    const reader = r.body.getReader(), dec = new TextDecoder();
+    let buffer = '';
+    for (;;) {
+      const {value, done} = await reader.read();
+      if (done) break;
+      buffer += dec.decode(value, {stream:true});
+      const lines = buffer.split('\n'); buffer = lines.pop();
+      for (const line of lines) {
+        if (!line.startsWith('data:')) continue;
+        const data = line.slice(5).trim();
+        if (data === '[DONE]') { sawDone = true; continue; }
+        try {
+          const j = JSON.parse(data);
+          if (j.error) { streamError = j.error.message || 'The reply was interrupted.'; continue; }
+          const piece = j.choices?.[0]?.delta?.content || j.choices?.[0]?.message?.content || '';
+          if (piece) {
+            answer += piece;
+            out.classList.remove('pending');
+            renderText(out, answer); scrollBottom();
+          }
+        } catch (e) {}
+      }
+    }
+    if (!answer && streamError) throw new Error(streamError);
+    if (!answer) throw new Error('The model sent an empty answer. Try again.');
+    row.messages.push({role:'assistant', content:answer});
+    touch(row);
+    if (streamError || !sawDone) {
+      $('note').textContent = streamError || 'The reply was interrupted before the model finished. The part above was saved.';
+    }
+  } catch (e) {
+    out.classList.remove('pending');
+    if (e.name === 'AbortError') {
+      if (answer) {
+        row.messages.push({role:'assistant', content:answer}); touch(row);
+        $('note').textContent = 'Stopped. The part above was saved.';
+      } else {
+        renderText(out, 'Stopped.');
+      }
+    } else {
+      out.classList.add('error');
+      renderText(out, (answer ? answer + '\n\n' : '') + (e.message || 'The model did not answer. Try again.'));
+      if (answer) { row.messages.push({role:'assistant', content:answer}); touch(row); }
+      else { row.messages.pop(); touch(row); $('prompt').value = text; grow(); }
+    }
+  } finally {
+    controller = null; setBusy(false); refreshStatus();
+  }
+}
+
+function grow() {
+  const t = $('prompt');
+  t.style.height = 'auto';
+  t.style.height = Math.min(t.scrollHeight, 160) + 'px';
+}
+
+$('pairForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const pin = $('pin').value.trim();
+  if (!/^\d{6}$/.test(pin)) { $('pairError').textContent = 'Enter the six digit PIN shown on the coordinator PC.'; return; }
+  $('pairButton').disabled = true; $('pairError').textContent = '';
+  try {
+    const r = await fetch('/api/pair', {
+      method:'POST', headers:{'Content-Type':'application/json', 'X-SwarmNet-Mobile':'1'},
+      body:JSON.stringify({pin})
+    });
+    if (!r.ok) throw new Error(await readError(r, 'That PIN did not match. Check it and try again.'));
+    hidePairing(); await refreshStatus(); $('prompt').focus();
+  } catch (err) {
+    $('pairError').textContent = err.message || 'The bridge did not answer. Check that it is running, then try again.';
+    $('pin').select();
+  } finally { $('pairButton').disabled = false; }
+});
+$('pin').addEventListener('input', () => { $('pin').value = $('pin').value.replace(/\D/g,'').slice(0,6); });
+$('unpair').onclick = async () => {
+  try {
+    await fetch('/api/unpair', {method:'POST', headers:{'Content-Type':'application/json','X-SwarmNet-Mobile':'1'}, body:'{}'});
+  } catch (e) {}
+  setDrawer(false); showPairing('This phone has been unpaired.');
+};
+$('send').onclick = send;
+$('newchat').onclick = newChat;
+$('newchatTop').onclick = newChat;
+$('menuButton').onclick = () => setDrawer(!$('drawer').classList.contains('open'));
+$('drawerClose').onclick = () => setDrawer(false);
+$('scrim').onclick = () => setDrawer(false);
+document.addEventListener('keydown', e => { if (e.key === 'Escape') setDrawer(false); });
+$('chatSearch').addEventListener('input', renderConversationList);
+$('renameSave').onclick = () => {
+  const row = conversations.find(c => c.id === renameId);
+  const title = $('renameTitle').value.trim().slice(0,80);
+  if (row && title) { row.title = title; row.customTitle = true; touch(row); }
+  $('renameForm').classList.remove('on');
+};
+$('prompt').addEventListener('input', grow);
+$('prompt').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer:fine)').matches) {
+    e.preventDefault(); if (!controller) send();
+  }
+});
+
+loadChats(); renderConversationList(); renderMessages(); checkSession();
+setInterval(() => { if (paired && !controller) refreshStatus(); }, 10000);
+if ('serviceWorker' in navigator && window.isSecureContext) {
+  navigator.serviceWorker.register('/service-worker.js').catch(() => {});
+}
+</script>
+</body>
+</html>
