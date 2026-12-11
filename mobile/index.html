@@ -83,7 +83,9 @@ textarea::placeholder{color:var(--muted)}
 .paircard h1{font:600 28px/1.15 var(--display);margin:14px 0 8px}
 .paircard p{color:var(--muted);margin:0 0 18px}
 .paircard label{display:block;font:600 13px var(--display);letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin-bottom:7px}
-#pin{width:100%;min-height:58px;text-align:center;letter-spacing:.32em;background:#11182A;color:var(--mist);border:1px solid var(--line);border-radius:12px;padding:10px;font:600 26px var(--mono)}
+#accessCode{width:100%;min-height:58px;text-align:center;letter-spacing:.04em;background:#11182A;color:var(--mist);border:1px solid var(--line);border-radius:12px;padding:10px;font:600 17px var(--mono)}
+.testnotice{border:1px solid var(--line);border-radius:12px;padding:12px 14px;background:#11182A;color:var(--muted);font-size:13px;line-height:1.5;margin:0 0 18px}
+.testnotice strong{color:var(--mist)}
 #pairButton{width:100%;margin-top:12px;background:var(--amber);color:#1A1405;border-color:var(--amber);font-weight:700}
 #pairError{min-height:22px;color:var(--danger);font-size:14px;margin:10px 0 0}
 @media (min-width:721px){#status{order:0;width:auto;flex:1;padding:0}.msg{max-width:68ch}footer{padding-left:20px;padding-right:20px}}
@@ -118,10 +120,15 @@ textarea::placeholder{color:var(--muted)}
     </div>
     <h2>Details</h2>
     <div class="detailcard"><strong>Connection</strong><p id="detailConnection">Checking the bridge…</p></div>
+    <div class="detailcard" id="testNotice" hidden>
+      <strong id="testNoticeTitle">Closed test</strong>
+      <p>This is a closed test running on the owner's PCs. Your chats are logged with your name on the coordinator PC so Paul can improve SwarmNet. Do not send anything private. Answers may be slow, or unavailable when the PCs are busy or off.</p>
+      <p id="testRemaining"></p>
+    </div>
     <div class="detailcard">
       <strong>This phone</strong>
       <p>Chat only. This phone runs no node agent and contributes no GPU, CPU, or RAM. Saved chats stay in this browser on this phone.</p>
-      <button id="unpair" type="button">Unpair this phone</button>
+      <button id="unpair" type="button">Forget this code</button>
     </div>
   </div>
   <div class="drawerfoot">SwarmNet Chat mobile</div>
@@ -137,17 +144,18 @@ textarea::placeholder{color:var(--muted)}
     <textarea id="prompt" rows="1" placeholder="Message SwarmNet" aria-label="Message"></textarea>
     <button id="send" type="button">Send</button>
   </div>
-  <div class="hint">Answers come from the swarm through your coordinator PC. The PC answering can read your message, so leave out anything private.</div>
+  <div class="hint" id="privacyHint">Answers come from the swarm through the coordinator PC. Chats are logged there with your name for SwarmNet development, so leave out anything private.</div>
 </footer>
 
-<section id="pairing" aria-label="Pair this phone" aria-modal="true" role="dialog">
+<section id="pairing" aria-label="Enter your code" aria-modal="true" role="dialog">
   <form class="paircard" id="pairForm">
     <div class="swarm pair-swarm" aria-hidden="true"></div>
-    <h1>Pair this phone</h1>
-    <p>Enter the six digit PIN shown where the mobile bridge is running on your coordinator PC. This phone will remember the pairing.</p>
-    <label for="pin">Pairing PIN</label>
-    <input id="pin" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" aria-describedby="pairError">
-    <button id="pairButton" type="submit">Pair phone</button>
+    <h1>Enter your code</h1>
+    <p>Use the owner PIN shown on the coordinator PC, or the private test code made for your name. This browser will remember it.</p>
+    <div class="testnotice"><strong>Closed test.</strong> SwarmNet is running on the owner's PCs. Tester chats are logged with your name on the coordinator PC so Paul can improve SwarmNet. Do not send anything private. Answers may be slow, or unavailable when the PCs are busy or off.</div>
+    <label for="accessCode">Owner PIN or private test code</label>
+    <input id="accessCode" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="80" aria-describedby="pairError">
+    <button id="pairButton" type="submit">Open SwarmNet Chat</button>
     <p id="pairError" role="alert"></p>
   </form>
 </section>
@@ -160,6 +168,8 @@ let conversations = [];
 let currentId = null;
 let renameId = null;
 let paired = false;
+let accessRole = null;
+let accessName = '';
 let swarmStatus = null;
 let controller = null;
 
@@ -328,31 +338,47 @@ function setDrawer(open) {
 }
 
 async function readError(response, fallback) {
+  return (await readProblem(response, fallback)).message;
+}
+async function readProblem(response, fallback) {
   try {
     const data = await response.json();
-    return data.error || data.message || fallback;
-  } catch (e) { return fallback; }
+    return {message:data.error || data.message || fallback, state:data.access_state || ''};
+  } catch (e) { return {message:fallback, state:''}; }
+}
+function applyAccess(data = {}) {
+  accessRole = data.role || accessRole;
+  accessName = data.name || accessName;
+  const tester = accessRole === 'tester';
+  $('testNotice').hidden = !tester;
+  if (tester) {
+    $('testNoticeTitle').textContent = accessName ? `Closed test · ${accessName}` : 'Closed test';
+    if (Number.isInteger(data.messages_remaining)) {
+      $('testRemaining').textContent = `${data.messages_remaining} of ${data.message_cap} test messages left.`;
+    }
+  }
 }
 function showPairing(message = '') {
   paired = false; swarmStatus = null;
   $('pairing').classList.add('open');
   $('pairError').textContent = message;
-  $('status').textContent = 'Pair this phone to chat';
-  $('detailConnection').textContent = 'This phone is not paired yet.';
+  $('status').textContent = 'Enter your code to chat';
+  $('detailConnection').textContent = 'This browser has not entered a code yet.';
   arrange('waiting');
-  setTimeout(() => $('pin').focus(), 50);
+  setTimeout(() => $('accessCode').focus(), 50);
 }
-function hidePairing() {
+function hidePairing(data = {}) {
   paired = true;
+  applyAccess(data);
   $('pairing').classList.remove('open');
-  $('pairError').textContent = ''; $('pin').value = '';
+  $('pairError').textContent = ''; $('accessCode').value = '';
 }
 async function checkSession() {
   try {
     const r = await fetch('/api/session', {cache:'no-store'});
     const data = await r.json();
-    if (data.paired) { hidePairing(); await refreshStatus(); }
-    else showPairing();
+    if (data.paired) { hidePairing(data); await refreshStatus(); }
+    else showPairing(data.message || '');
   } catch (e) {
     $('status').textContent = 'The mobile bridge is not answering';
     $('detailConnection').textContent = 'Start the mobile bridge on the coordinator PC, then reload this page.';
@@ -371,15 +397,22 @@ async function refreshStatus() {
   if (!paired) return null;
   try {
     const r = await fetch('/api/status', {cache:'no-store'});
-    if (r.status === 401) { showPairing('This phone needs to pair again.'); return null; }
+    if (r.status === 401 || r.status === 403) {
+      const problem = await readProblem(r, 'Enter your code again.');
+      showPairing(problem.message); return null;
+    }
     if (!r.ok) throw new Error('status');
     swarmStatus = await r.json();
+    applyAccess(swarmStatus);
   } catch (e) {
     swarmStatus = {connected:false, nodes_online:null, model_available:false, model_state:'coordinator_down',
       message:'The mobile bridge is not answering. Check that it is still running on the coordinator PC.'};
   }
   $('status').textContent = statusLine(swarmStatus);
-  $('detailConnection').textContent = statusLine(swarmStatus) + '\n' + (swarmStatus.message || '');
+  const who = accessRole === 'tester' && accessName ? `Testing as ${accessName}.\n` : '';
+  const left = Number.isInteger(swarmStatus.messages_remaining)
+    ? `\n${swarmStatus.messages_remaining} of ${swarmStatus.message_cap} test messages left.` : '';
+  $('detailConnection').textContent = who + statusLine(swarmStatus) + '\n' + (swarmStatus.message || '') + left;
   arrange(swarmStatus.model_available ? 'ready' : swarmStatus.connected ? 'waiting' : 'down');
   return swarmStatus;
 }
@@ -400,13 +433,14 @@ async function send() {
   if (!fresh.model_available) {
     $('note').textContent = fresh.model_state === 'loading'
       ? 'The model is still loading. Give it a moment, then send again.'
-      : 'No model is being served yet. Start serving on the coordinator PC, then send again.';
+      : accessRole === 'tester' ? 'No model is being served yet. The swarm PCs may be busy or off. Try again in a little while.' : 'No model is being served yet. Start serving on the coordinator PC, then send again.';
     return;
   }
 
   const row = current();
   row.messages.push({role:'user', content:text});
-  const body = JSON.stringify({messages:row.messages, stream:true});
+  const buffered = location.hostname.endsWith('.trycloudflare.com');
+  const body = JSON.stringify({messages:row.messages, stream:!buffered, buffered});
   if (new TextEncoder().encode(body).length > MAX_BODY) {
     row.messages.pop();
     $('note').textContent = 'This chat is too long to send. Start a new chat and ask there.';
@@ -423,8 +457,21 @@ async function send() {
       headers:{'Content-Type':'application/json', 'X-SwarmNet-Mobile':'1'},
       body
     });
-    if (r.status === 401) { row.messages.pop(); touch(row); out.remove(); showPairing('This phone needs to pair again.'); return; }
-    if (!r.ok) throw new Error(await readError(r, 'The model did not answer. Try again.'));
+    if (!r.ok) {
+      const problem = await readProblem(r, 'The model did not answer. Try again.');
+      if (r.status === 401 || problem.state) {
+        if (r.status === 401 || ['expired','revoked','capped','missing'].includes(problem.state)) {
+          row.messages.pop(); touch(row); out.remove(); $('prompt').value = text; grow();
+          showPairing(problem.message); return;
+        }
+      }
+      throw new Error(problem.message);
+    }
+    if (buffered) {
+      const data = await r.json();
+      answer = data.answer || ''; sawDone = data.complete === true; streamError = data.note || '';
+      if (answer) { out.classList.remove('pending'); renderText(out, answer); scrollBottom(); }
+    } else {
     if (!r.body) throw new Error('The reply stream did not start. Try again.');
     const reader = r.body.getReader(), dec = new TextDecoder();
     let buffer = '';
@@ -448,6 +495,7 @@ async function send() {
           }
         } catch (e) {}
       }
+    }
     }
     if (!answer && streamError) throw new Error(streamError);
     if (!answer) throw new Error('The model sent an empty answer. Try again.');
@@ -484,27 +532,26 @@ function grow() {
 
 $('pairForm').addEventListener('submit', async e => {
   e.preventDefault();
-  const pin = $('pin').value.trim();
-  if (!/^\d{6}$/.test(pin)) { $('pairError').textContent = 'Enter the six digit PIN shown on the coordinator PC.'; return; }
+  const code = $('accessCode').value.trim();
+  if (!code) { $('pairError').textContent = 'Enter the owner PIN or your private test code.'; return; }
   $('pairButton').disabled = true; $('pairError').textContent = '';
   try {
     const r = await fetch('/api/pair', {
       method:'POST', headers:{'Content-Type':'application/json', 'X-SwarmNet-Mobile':'1'},
-      body:JSON.stringify({pin})
+      body:JSON.stringify({code})
     });
-    if (!r.ok) throw new Error(await readError(r, 'That PIN did not match. Check it and try again.'));
-    hidePairing(); await refreshStatus(); $('prompt').focus();
+    if (!r.ok) throw new Error(await readError(r, 'That code did not match. Check it and try again.'));
+    hidePairing(await r.json()); await refreshStatus(); $('prompt').focus();
   } catch (err) {
     $('pairError').textContent = err.message || 'The bridge did not answer. Check that it is running, then try again.';
-    $('pin').select();
+    $('accessCode').select();
   } finally { $('pairButton').disabled = false; }
 });
-$('pin').addEventListener('input', () => { $('pin').value = $('pin').value.replace(/\D/g,'').slice(0,6); });
 $('unpair').onclick = async () => {
   try {
     await fetch('/api/unpair', {method:'POST', headers:{'Content-Type':'application/json','X-SwarmNet-Mobile':'1'}, body:'{}'});
   } catch (e) {}
-  setDrawer(false); showPairing('This phone has been unpaired.');
+  setDrawer(false); accessRole = null; accessName = ''; $('testNotice').hidden = true; showPairing('This browser has forgotten its code.');
 };
 $('send').onclick = send;
 $('newchat').onclick = newChat;
