@@ -26,6 +26,7 @@ import secrets
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -86,6 +87,10 @@ class MobileConfig:
     def event_log_path(self) -> Path:
         return event_log_path_for(self.config_path)
 
+    @property
+    def tunnel_log_path(self) -> Path:
+        return tunnel_log_path_for(self.config_path)
+
 
 def invites_path_for(config_path: Path) -> Path:
     return config_path.with_name(config_path.stem + "-invites.json")
@@ -93,6 +98,10 @@ def invites_path_for(config_path: Path) -> Path:
 
 def event_log_path_for(config_path: Path) -> Path:
     return config_path.with_name(config_path.stem + "-events.jsonl")
+
+
+def tunnel_log_path_for(config_path: Path) -> Path:
+    return config_path.with_name(config_path.stem + "-tunnel.jsonl")
 
 
 def _new_pin() -> str:
@@ -1278,7 +1287,11 @@ TAILNET_POLICY_URL = "https://login.tailscale.com/admin/acls"
 
 def _classify_tailscale_error(text: str) -> str:
     low = text.casefold()
-    if any(x in low for x in ("access denied", "permission denied", "must be root",
+    # The exact first run wording from a real laptop: "sending serve
+    # config: Access denied: serve config denied. Use 'sudo tailscale
+    # funnel --bg 8488'. To not require root, use 'sudo tailscale set
+    # --operator=$USER' once."
+    if any(x in low for x in ("serve config denied", "access denied", "permission denied", "must be root",
                               "operator", "sudo", "not authorized to")):
         return "permission"
     if any(x in low for x in ("not enabled", "node attribute", "magicdns",
@@ -1302,10 +1315,13 @@ def _tunnel_guidance(state: str, detail: str = "") -> dict:
                 "fix": "Install Tailscale on this PC and sign in, then reload this panel."}
     if state == "not_signed_in":
         return {"message": "Tailscale is installed but not signed in and running on this PC.",
-                "fix": "Run: tailscale up"}
+                "fix": "Run this in a terminal, then try again: tailscale up",
+                "fix_command": "tailscale up"}
     if state == "permission":
         return {"message": "Tailscale needs permission before this panel can manage the public link.",
-                "fix": "Run this once in a terminal, then try again: sudo tailscale set --operator=$USER"}
+                "fix": ("Run this once in a terminal, then press Turn link on again: "
+                        "sudo tailscale set --operator=$USER"),
+                "fix_command": "sudo tailscale set --operator=$USER"}
     if state == "not_enabled":
         return {"message": ("Tailscale Funnel is not switched on for this tailnet yet. In the "
                             "Tailscale admin console, turn on MagicDNS and HTTPS certificates "
@@ -1317,7 +1333,8 @@ def _tunnel_guidance(state: str, detail: str = "") -> dict:
         return {"message": ("Something else on this PC already uses the public Tailscale link. "
                             "SwarmNet will not replace it. Turn that service's Funnel route "
                             "off first if this chat should have the link.")}
-    return {"message": "Tailscale did not answer as expected." + (f" It said: {detail}" if detail else "")}
+    return {"message": "Tailscale did not answer as expected. What it printed is kept below "
+                       "and in the local tunnel log, so it can be read and acted on."}
 
 
 class TailscaleFunnel:
@@ -1328,30 +1345,141 @@ class TailscaleFunnel:
     is never replaced or removed.
     """
 
-    def __init__(self, chat_port: int):
+    def __init__(self, chat_port: int, log_path: Path | None = None,
+                 private_values: tuple[str, ...] = ()):
         self.chat_port = int(chat_port)
+        self.log_path = log_path
+        self._private_values = tuple(v for v in private_values if v)
         self._cache: tuple[float, dict] | None = None
         self._lock = threading.RLock()
+        self._action_runs: list[dict] | None = None
+        # The result of the last button press is held apart from live status.
+        # Status polls only ever say what tailscale reports now (often a
+        # plain "off" after a failed start), so they must never be able to
+        # paint over why the press failed. Only a dismissal or the next
+        # tunnel press replaces this.
+        self._last_action: dict | None = self._restore_last_action()
+
+    def _redact(self, text: str) -> str:
+        out = str(text or "")
+        for value in self._private_values:
+            out = out.replace(value, "[kept private]")
+        # Invite codes never go to tailscale, but its output is written to
+        # disk, so scrub their shape anyway.
+        return re.sub(r"swarm(?:-[A-Za-z2-7]{4}){4,}", "[kept private]", out)
+
+    def _write_tunnel_log(self, record: dict) -> None:
+        if self.log_path is None:
+            return
+        try:
+            with _file_lock(self.log_path):
+                with open(self.log_path, "a", encoding="utf-8") as handle:
+                    handle.write(json.dumps(record, ensure_ascii=False,
+                                            separators=(",", ":")) + "\n")
+                try:
+                    self.log_path.chmod(0o600)
+                except OSError:
+                    pass
+        except OSError:
+            pass  # The panel result still stands if the log cannot be written.
+
+    def _restore_last_action(self) -> dict | None:
+        """Bring back an undismissed result after a bridge restart."""
+        if self.log_path is None:
+            return None
+        try:
+            lines = self.log_path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return None
+        latest, dismissed = None, set()
+        for line in lines[-200:]:
+            try:
+                item = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(item, dict):
+                continue
+            if item.get("event") == "tunnel_action" and isinstance(item.get("result"), dict):
+                latest = item["result"]
+            elif item.get("event") == "tunnel_result_dismissed":
+                dismissed.add(str(item.get("id") or ""))
+        if latest and str(latest.get("id") or "") not in dismissed:
+            return latest
+        return None
+
+    def last_action(self) -> dict | None:
+        with self._lock:
+            return json.loads(json.dumps(self._last_action)) if self._last_action else None
+
+    def dismiss_action(self, action_id: str = "") -> dict | None:
+        with self._lock:
+            if self._last_action and (not action_id
+                                      or action_id == self._last_action.get("id")):
+                dismissed = str(self._last_action.get("id") or "")
+                self._last_action = None
+                self._write_tunnel_log({
+                    "ts": round(time.time(), 3),
+                    "event": "tunnel_result_dismissed", "id": dismissed})
+            return self.last_action()
+
+    def _record_action(self, action: str, result: dict, runs: list[dict]) -> dict:
+        ok = result.get("state") == ("on" if action == "on" else "off")
+        now = time.time()
+        kept = {
+            "id": secrets.token_hex(8),
+            "ts": round(now, 3),
+            "time": datetime.fromtimestamp(now, timezone.utc).isoformat().replace("+00:00", "Z"),
+            "action": action,
+            "ok": ok,
+            "state": result.get("state"),
+            "url": result.get("url"),
+            "message": result.get("message") or "",
+            "fix": result.get("fix"),
+            "fix_command": result.get("fix_command"),
+            "help_url": result.get("help_url"),
+            "policy_url": result.get("policy_url"),
+            "detail": self._redact(result.get("detail") or "") or None,
+            "log_path": str(self.log_path) if self.log_path else None,
+        }
+        self._last_action = kept
+        self._write_tunnel_log({
+            "ts": kept["ts"], "time": kept["time"], "event": "tunnel_action",
+            "action": action, "ok": ok, "result": kept,
+            # Raw tailscale commands and output, private values scrubbed, so
+            # the last failure can still be read with the panel long closed.
+            "runs": runs,
+        })
+        return dict(kept)
 
     def _run(self, args: list[str], timeout: float = 15.0) -> tuple[int, str, str] | None:
         binary = shutil.which("tailscale")
+        result: tuple[int, str, str] | None
         if not binary:
-            return None
-        try:
-            done = subprocess.run([binary, *args], capture_output=True, text=True,
-                                  timeout=timeout)
-            return done.returncode, done.stdout or "", done.stderr or ""
-        except subprocess.TimeoutExpired as e:
-            out = e.stdout.decode() if isinstance(e.stdout, bytes) else (e.stdout or "")
-            err = e.stderr.decode() if isinstance(e.stderr, bytes) else (e.stderr or "")
-            return 124, out, err or "tailscale took too long to answer"
-        except OSError as e:
-            return 1, "", str(e)
+            result = None
+        else:
+            try:
+                done = subprocess.run([binary, *args], capture_output=True, text=True,
+                                      timeout=timeout)
+                result = done.returncode, done.stdout or "", done.stderr or ""
+            except subprocess.TimeoutExpired as e:
+                out = e.stdout.decode() if isinstance(e.stdout, bytes) else (e.stdout or "")
+                err = e.stderr.decode() if isinstance(e.stderr, bytes) else (e.stderr or "")
+                result = 124, out, err or "tailscale took too long to answer"
+            except OSError as e:
+                result = 1, "", str(e)
+        if self._action_runs is not None:
+            code, out, err = result if result is not None else (None, "", "tailscale was not found on PATH")
+            self._action_runs.append({
+                "command": ["tailscale", *args], "returncode": code,
+                "stdout": self._redact(out), "stderr": self._redact(err)})
+        return result
 
     def _state(self, state: str, url: str | None = None, detail: str = "",
                public_port: int = 443, help_url: str | None = None) -> dict:
         out = {"state": state, "on": state == "on", "url": url,
                "public_port": public_port, **_tunnel_guidance(state, detail)}
+        if detail:
+            out["detail"] = self._redact(detail)
         if help_url:
             out["help_url"] = help_url
         return out
@@ -1371,7 +1499,7 @@ class TailscaleFunnel:
         code, out, err = run
         if code != 0:
             text = (err or out).strip()
-            return self._state(_classify_tailscale_error(text), detail=text[:240])
+            return self._state(_classify_tailscale_error(text), detail=text[:4000])
         try:
             node = json.loads(out or "{}")
         except ValueError:
@@ -1392,7 +1520,7 @@ class TailscaleFunnel:
             # An empty serve config is simply off on some Tailscale versions.
             if "no serve config" in text.casefold() or "not running" in text.casefold():
                 return self._state("off")
-            return self._state(_classify_tailscale_error(text), detail=text[:240])
+            return self._state(_classify_tailscale_error(text), detail=text[:4000])
         try:
             config = json.loads(out or "{}") or {}
         except ValueError:
@@ -1435,29 +1563,43 @@ class TailscaleFunnel:
         state = _classify_tailscale_error(text)
         # First-time Funnel setup often prints the exact admin page to open.
         match = re.search(r"https://login\.tailscale\.com/\S+", text)
-        return self._state(state, detail=text[:240],
+        return self._state(state, detail=text[:4000],
                            help_url=match.group(0).rstrip(").,") if match else None)
 
-    def enable(self) -> dict:
+    def _enable_uncached(self) -> dict:
+        current = self._status_uncached()
+        if current["state"] in {"on", "other_service", "not_installed",
+                                "not_signed_in", "not_enabled"}:
+            self._cache = (time.monotonic(), current)
+            return dict(current)
+        return self._after_change(self._run(["funnel", "--bg", str(self.chat_port)],
+                                            timeout=30.0))
+
+    def _disable_uncached(self) -> dict:
+        current = self._status_uncached()
+        if current["state"] != "on":
+            self._cache = (time.monotonic(), current)
+            return dict(current)
+        port = int(current.get("public_port") or 443)
+        return self._after_change(self._run(
+            ["funnel", f"--https={port}", "--set-path=/", "off"], timeout=30.0))
+
+    def _act(self, action: str) -> dict:
         with self._lock:
-            current = self._status_uncached()
-            if current["state"] in {"on", "other_service", "not_installed",
-                                    "not_signed_in", "not_enabled"}:
-                self._cache = (time.monotonic(), current)
-                return dict(current)
-            return self._after_change(self._run(["funnel", "--bg", str(self.chat_port)],
-                                                timeout=30.0))
+            self._action_runs = []
+            try:
+                result = (self._enable_uncached() if action == "on"
+                          else self._disable_uncached())
+            finally:
+                runs, self._action_runs = self._action_runs, None
+            self._record_action(action, result, runs)
+            return result
+
+    def enable(self) -> dict:
+        return self._act("on")
 
     def disable(self) -> dict:
-        with self._lock:
-            current = self._status_uncached()
-            if current["state"] != "on":
-                self._cache = (time.monotonic(), current)
-                return dict(current)
-            port = int(current.get("public_port") or 443)
-            return self._after_change(self._run(
-                ["funnel", f"--https={port}", "--set-path=/", "off"], timeout=30.0))
-
+        return self._act("off")
 
 def build_invite_message(name: str, link: str, code: str) -> str:
     """The ready-to-send tester message. Only built around a real link."""
@@ -1505,7 +1647,9 @@ class AdminServer(ThreadingHTTPServer):
 
     def __init__(self, port: int, bridge: MobileServer):
         self.bridge = bridge
-        self.funnel = TailscaleFunnel(bridge.server_address[1])
+        self.funnel = TailscaleFunnel(
+            bridge.server_address[1], bridge.config.tunnel_log_path,
+            private_values=(bridge.config.pin,))
         super().__init__(("127.0.0.1", int(port)), AdminHandler)
 
 
@@ -1637,6 +1781,12 @@ class AdminHandler(BaseHTTPRequestHandler):
         return {
             "swarm": self._swarm(),
             "tunnel": self.server.funnel.status(),
+            # Apart from live status on purpose: polls refresh "tunnel"
+            # and can never erase the last button press result.
+            "tunnel_action": self.server.funnel.last_action(),
+            "tunnel_log_path": str(self.bridge.config.tunnel_log_path),
+            "running_as": ("service" if os.environ.get("SWARMNET_MOBILE_RUN") == "service"
+                           else "terminal"),
             "uptime_s": round(time.monotonic() - self.bridge.started_at),
             "chat_port": self.bridge.server_address[1],
             "profiles": profiles,
@@ -1722,7 +1872,17 @@ class AdminHandler(BaseHTTPRequestHandler):
             return
         tunnel = (self.server.funnel.enable() if data.get("on") is True
                   else self.server.funnel.disable())
-        self._json(HTTPStatus.OK, {"tunnel": tunnel})
+        self._json(HTTPStatus.OK, {
+            "tunnel": tunnel,
+            "tunnel_action": self.server.funnel.last_action()})
+
+    def _tunnel_dismiss(self) -> None:
+        data = self._read_json()
+        if data is None:
+            return
+        self._json(HTTPStatus.OK, {
+            "tunnel_action": self.server.funnel.dismiss_action(
+                str(data.get("id") or ""))})
 
     def do_GET(self) -> None:
         path = urlparse(self.path).path
@@ -1758,6 +1918,8 @@ class AdminHandler(BaseHTTPRequestHandler):
             self._revoke()
         elif path == "/api/admin/tunnel":
             self._tunnel()
+        elif path == "/api/admin/tunnel/dismiss":
+            self._tunnel_dismiss()
         else:
             self._error(HTTPStatus.NOT_FOUND, "Not found.")
 
@@ -1822,6 +1984,155 @@ def _invite_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
     return None
 
 
+# ---------- background service, so no terminal has to stay open ----------
+#
+# Linux only for this slice: the bridge runs on the Ubuntu coordinator
+# laptop. A systemd user service needs no root, restarts on failure, and
+# starts at login. Nothing here runs sudo.
+
+SERVICE_NAME = "swarmnet-mobile"
+
+
+def service_unit_path() -> Path:
+    config_home = os.environ.get("XDG_CONFIG_HOME") or ""
+    base = Path(config_home) if Path(config_home).is_absolute() else Path.home() / ".config"
+    return base / "systemd" / "user" / f"{SERVICE_NAME}.service"
+
+
+def _unit_value(value: object) -> str:
+    """One ExecStart word, quoted only when it needs it, % escaped."""
+    text = str(value).replace("%", "%%")
+    if re.fullmatch(r"[A-Za-z0-9_@%+=:,./-]+", text):
+        return text
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def build_service_unit(args: argparse.Namespace, python: str | None = None,
+                       script: Path | None = None) -> str:
+    script = (script or Path(__file__)).resolve()
+    python = str(Path(python or sys.executable).resolve())
+    command = [
+        python, str(script),
+        "--host", args.host, "--port", args.port,
+        "--admin-port", args.admin_port,
+        "--coordinator", args.coordinator,
+        "--config", str(args.config.expanduser().absolute()),
+        "--max-generations", args.max_generations,
+    ]
+    return (
+        "[Unit]\n"
+        "Description=SwarmNet Chat mobile bridge and owner panel\n"
+        "After=network-online.target\n"
+        "\n"
+        "[Service]\n"
+        "Type=simple\n"
+        f"WorkingDirectory={str(script.parent).replace('%', '%%')}\n"
+        "Environment=PYTHONUNBUFFERED=1\n"
+        "Environment=SWARMNET_MOBILE_RUN=service\n"
+        "ExecStart=" + " ".join(_unit_value(x) for x in command) + "\n"
+        "Restart=on-failure\n"
+        "RestartSec=3\n"
+        "\n"
+        "[Install]\n"
+        "WantedBy=default.target\n"
+    )
+
+
+def _systemctl(*args: str) -> tuple[int, str, str] | None:
+    binary = shutil.which("systemctl")
+    if not binary:
+        return None
+    try:
+        done = subprocess.run([binary, "--user", *args], capture_output=True,
+                              text=True, timeout=30)
+        return done.returncode, done.stdout or "", done.stderr or ""
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, "", str(e)
+
+
+def _port_busy(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.settimeout(0.3)
+        return sock.connect_ex(("127.0.0.1", int(port))) == 0
+
+
+def _service_unavailable(detail: str = "") -> int:
+    print("A background user service is not available on this PC"
+          + (f": {detail}" if detail else "."))
+    print("Nothing was installed, and no fragile daemon hack was used instead.")
+    print("Run the bridge directly and keep that terminal open:")
+    print(f"  {sys.executable} {Path(__file__).resolve()}")
+    print("On Ubuntu, systemd user services normally work from a normal "
+          "desktop login. If this is a container, WSL without systemd, or "
+          "another system, use its own login autostart for that same command.")
+    return 1
+
+
+def install_service(args: argparse.Namespace) -> int:
+    if not sys.platform.startswith("linux"):
+        return _service_unavailable("this slice installs a Linux systemd user service only")
+    probe = _systemctl("show-environment")
+    if probe is None:
+        return _service_unavailable("systemctl was not found")
+    if probe[0] != 0:
+        return _service_unavailable((probe[2] or probe[1]).strip()[:300]
+                                    or "the systemd user manager did not answer")
+    active = (_systemctl("is-active", "--quiet", f"{SERVICE_NAME}.service") or (1, "", ""))[0] == 0
+    busy = [p for p in (args.port, args.admin_port) if _port_busy(p)]
+    if busy and not active:
+        print("The bridge already appears to be running on port "
+              + " and ".join(str(p) for p in busy) + ".")
+        print("Stop that copy first, Ctrl+C in its terminal, then run the "
+              "install command again. Two copies cannot share the ports, "
+              "and the service should be the only one left running.")
+        return 1
+    unit = service_unit_path()
+    unit.parent.mkdir(parents=True, exist_ok=True)
+    unit.write_text(build_service_unit(args), encoding="utf-8")
+    for step in (("daemon-reload",), ("enable", f"{SERVICE_NAME}.service"),
+                 (("restart" if active else "start"), f"{SERVICE_NAME}.service")):
+        run = _systemctl(*step)
+        if run is None or run[0] != 0:
+            detail = ((run[2] or run[1]).strip() if run else "systemctl vanished")
+            print(f"The service file was written to {unit}, but "
+                  f"'systemctl --user {' '.join(step)}' failed: {detail}")
+            print(f"See why with: systemctl --user status {SERVICE_NAME}")
+            print(f"             journalctl --user -u {SERVICE_NAME} -n 50")
+            return 1
+    print("SwarmNet Chat bridge is running in the background. No terminal needs to stay open.")
+    print(f"  Owner panel: http://127.0.0.1:{args.admin_port}/")
+    print(f"  Service:     {unit}")
+    print("  It starts at login and restarts itself if it fails.")
+    print("")
+    print("  The few commands that matter:")
+    print(f"    systemctl --user status {SERVICE_NAME}")
+    print(f"    systemctl --user restart {SERVICE_NAME}")
+    print(f"    systemctl --user stop {SERVICE_NAME}")
+    print(f"    journalctl --user -u {SERVICE_NAME} -f")
+    print("")
+    print("  After a reboot it starts when you log in. If you want it up "
+          "before login too, run this once yourself:")
+    print("    loginctl enable-linger $USER")
+    print("  To remove it cleanly: rerun this program with --uninstall-service")
+    return 0
+
+
+def uninstall_service() -> int:
+    unit = service_unit_path()
+    if shutil.which("systemctl"):
+        _systemctl("stop", f"{SERVICE_NAME}.service")
+        _systemctl("disable", f"{SERVICE_NAME}.service")
+    removed = unit.exists()
+    unit.unlink(missing_ok=True)
+    if shutil.which("systemctl"):
+        _systemctl("daemon-reload")
+    print("SwarmNet Chat bridge service stopped, disabled, and removed."
+          if removed else
+          "No SwarmNet Chat bridge service file was installed. Anything running under that name was stopped.")
+    print("Your invites, PIN, and logs were kept. Run the bridge from a terminal any time.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Run the SwarmNet Chat phone bridge, or manage private tester invite codes.")
@@ -1846,6 +2157,10 @@ def main(argv: list[str] | None = None) -> int:
                          help="revoke one invite by user name or id, then exit")
     actions.add_argument("--stats", action="store_true",
                          help="print per-user test stats from the local JSONL log, then exit")
+    actions.add_argument("--install-service", action="store_true",
+                         help="install, enable, and start a systemd user service so no terminal stays open, then exit")
+    actions.add_argument("--uninstall-service", action="store_true",
+                         help="stop, disable, and remove that user service, then exit")
     parser.add_argument("--days", type=int, default=DEFAULT_INVITE_DAYS,
                         help="days a new invite stays valid (default: 14)")
     parser.add_argument("--messages", type=int, default=DEFAULT_INVITE_MESSAGES,
@@ -1856,6 +2171,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.max_generations < 1 or args.max_generations > 16:
         parser.error("--max-generations must be from 1 to 16")
         return 2
+    if args.install_service:
+        return install_service(args)
+    if args.uninstall_service:
+        return uninstall_service()
     invite_result = _invite_cli(args, parser)
     if invite_result is not None:
         return invite_result

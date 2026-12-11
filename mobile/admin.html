@@ -67,8 +67,19 @@ input{width:100%;min-height:46px;background:var(--deep);color:var(--mist);border
 #created.open{display:block}
 #createdCode{font:700 17px var(--mono);color:var(--amber);word-break:break-all}
 #inviteMessage{white-space:pre-wrap;background:#0D1322;border:1px solid var(--line);border-radius:10px;padding:14px;font-size:14px;margin:12px 0}
-#error{display:none;color:var(--danger);border:1px solid #5A3530;background:#241A22;border-radius:12px;padding:12px 16px}
-#error.open{display:block}
+#error,#notice{display:none;align-items:center;gap:12px;border-radius:12px;padding:12px 16px}
+#error{color:var(--danger);border:1px solid #5A3530;background:#241A22}
+#notice{color:var(--teal);border:1px solid #2C5A52;background:#14231F}
+#error.open,#notice.open{display:flex}
+#error span,#notice span{flex:1}
+#tunnelResult{margin-top:14px;border:1px solid #5A4A24;border-left:3px solid var(--amber);background:var(--deep);border-radius:12px;padding:16px}
+#tunnelResult.ok{border-color:#2C5A52;border-left-color:var(--teal)}
+#tunnelResult h3{font-size:18px}
+#tunnelResult pre,.fixbox pre{white-space:pre-wrap;word-break:break-word;background:#0D1322;border:1px solid var(--line);border-radius:10px;padding:12px;font:13px/1.5 var(--mono);color:var(--mist);max-height:260px;overflow:auto}
+#tunnelResult a{color:var(--teal);word-break:break-all}
+.cmdrow{display:flex;gap:10px;align-items:center;background:#0D1322;border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin:10px 0}
+.cmdrow code{flex:1;min-width:0;overflow-x:auto;white-space:nowrap;font:600 13px var(--mono);color:var(--amber)}
+#tunnelWorking{color:var(--amber);font:600 14px var(--display)}
 .recent{font-size:13px;color:var(--muted);display:flex;flex-direction:column;gap:4px}
 .recent b{color:var(--mist);font-weight:600}
 code.path{font:13px var(--mono);color:var(--muted);word-break:break-all}
@@ -85,7 +96,8 @@ code.path{font:13px var(--mono);color:var(--muted);word-break:break-all}
 </header>
 
 <main>
-  <div id="error" role="alert"></div>
+  <div id="error" role="alert"><span id="errorText"></span><button class="mini" id="errorDismiss" type="button">Dismiss</button></div>
+  <div id="notice" role="status"><span id="noticeText"></span><button class="mini" id="noticeDismiss" type="button">Dismiss</button></div>
 
   <section class="card" aria-label="Public test link">
     <h2>Public test link · Tailscale Funnel</h2>
@@ -101,6 +113,8 @@ code.path{font:13px var(--mono);color:var(--muted);word-break:break-all}
       <button class="mini" id="copyLink" type="button">Copy link</button>
     </div>
     <div class="fixbox" id="tunnelFix" hidden></div>
+    <p id="tunnelWorking" role="status" hidden></p>
+    <div id="tunnelResult" role="alert" hidden></div>
     <p class="muted small">One stable HTTPS link, live streaming, no port forwarding. The link only ever reaches the chat. This panel lives on a separate port on this PC only, and the tunnel cannot see it. Every tester still needs their own private code.</p>
   </section>
 
@@ -113,6 +127,7 @@ code.path{font:13px var(--mono);color:var(--muted);word-break:break-all}
       <div class="stat"><b id="statUptime">…</b><span>bridge uptime</span></div>
     </div>
     <p class="muted small" id="swarmMessage"></p>
+    <p class="muted small" id="runMode"></p>
   </section>
 
   <section class="card" aria-label="Tester profiles">
@@ -163,6 +178,10 @@ const $ = id => document.getElementById(id);
 let state = null;
 let pending = null; // {name, code} kept only in this page until a real link exists
 let busy = false;
+let tunnelBusy = null; // "on" or "off" while tailscale is being asked
+let panelError = "";
+let panelNotice = "";
+let renderedActionId; // undefined until the first render, then an id or null
 
 // Swarm dots, same mark as the chat page.
 (() => {
@@ -176,11 +195,21 @@ let busy = false;
   }
 })();
 
+// Errors and action results stay on screen until dismissed or the next
+// action replaces them. The status poll never touches these boxes.
 function showError(text) {
-  const box = $("error");
-  box.textContent = text || "";
-  box.classList.toggle("open", !!text);
+  panelError = text || "";
+  $("errorText").textContent = panelError;
+  $("error").classList.toggle("open", !!panelError);
 }
+function showNotice(text) {
+  panelNotice = text || "";
+  $("noticeText").textContent = panelNotice;
+  $("notice").classList.toggle("open", !!panelNotice);
+}
+function clearMessages() { showError(""); showNotice(""); }
+$("errorDismiss").onclick = () => showError("");
+$("noticeDismiss").onclick = () => showNotice("");
 async function api(path, data) {
   const options = {headers: {"Accept": "application/json"}};
   if (data !== undefined) {
@@ -235,20 +264,72 @@ function renderTunnel(tunnel) {
   $("tunnelDot").className = "dot" + (tunnel.on ? " on" : tunnel.state === "off" ? "" : " warn");
   const button = $("tunnelButton");
   button.disabled = busy || ["not_installed", "other_service"].includes(tunnel.state);
-  button.textContent = tunnel.on ? "Turn link off" : "Turn link on";
+  button.textContent = tunnelBusy
+    ? (tunnelBusy === "on" ? "Turning link on…" : "Turning link off…")
+    : tunnel.on ? "Turn link off" : "Turn link on";
+  button.setAttribute("aria-busy", tunnelBusy ? "true" : "false");
   button.classList.toggle("primary", !tunnel.on);
+  const working = $("tunnelWorking");
+  working.hidden = !tunnelBusy;
+  if (tunnelBusy) working.textContent = "Asking Tailscale. This can take a few seconds, the result will stay here when it answers.";
   $("linkBox").hidden = !(tunnel.on && tunnel.url);
   if (tunnel.url) $("publicLink").textContent = tunnel.url;
   const fix = $("tunnelFix");
-  if (tunnel.fix || tunnel.help_url) {
-    let html = tunnel.fix ? "<b>Fix:</b> <code>" + esc(tunnel.fix) + "</code>" : "";
-    if (tunnel.help_url) html += `<p><a href="${esc(tunnel.help_url)}" target="_blank" rel="noreferrer">Open the Tailscale admin console</a></p>`;
-    if (tunnel.policy_url) html += `<p><a href="${esc(tunnel.policy_url)}" target="_blank" rel="noreferrer">Open access controls</a> and allow the funnel node attribute.</p>`;
-    fix.innerHTML = html;
+  if (tunnel.fix || tunnel.help_url || tunnel.detail) {
+    fix.innerHTML = fixHtml(tunnel);
     fix.hidden = false;
+    wireFixButtons(fix, tunnel);
   } else {
     fix.hidden = true;
   }
+}
+
+function fixHtml(item) {
+  let html = item.fix ? `<p><b>Fix:</b> ${esc(item.fix)}</p>` : "";
+  if (item.fix_command) {
+    html += `<div class="cmdrow"><code>${esc(item.fix_command)}</code>` +
+      `<button class="mini" type="button" data-copy-command>Copy command</button></div>`;
+  }
+  if (item.help_url) html += `<p>Open this Tailscale page:<br><a href="${esc(item.help_url)}" target="_blank" rel="noreferrer">${esc(item.help_url)}</a></p>`;
+  if (item.policy_url) html += `<p>Then access controls, and allow the funnel node attribute:<br><a href="${esc(item.policy_url)}" target="_blank" rel="noreferrer">${esc(item.policy_url)}</a></p>`;
+  if (item.detail) html += `<p class="muted small">What Tailscale said:</p><pre>${esc(item.detail)}</pre>`;
+  return html;
+}
+function wireFixButtons(box, item) {
+  const button = box.querySelector("[data-copy-command]");
+  if (button) button.onclick = () => copyText(item.fix_command, button);
+}
+
+// The last Turn link on or off result. It comes from the bridge apart from
+// live status, so a poll that reports a plain "off" cannot paint over why
+// the press failed. It is only re-rendered when it actually changes, and
+// it stays until Dismiss or the next tunnel press.
+function renderTunnelAction(action) {
+  const id = action?.id || null;
+  if (id === renderedActionId) return;
+  renderedActionId = id;
+  const box = $("tunnelResult");
+  if (!action) { box.hidden = true; box.innerHTML = ""; return; }
+  const title = action.ok
+    ? (action.action === "on" ? "Link turned on" : "Link turned off")
+    : (action.action === "on" ? "The link did not turn on" : "The link did not turn off");
+  box.className = action.ok ? "ok" : "";
+  box.innerHTML =
+    `<div class="row"><h3>${esc(title)}</h3><span class="muted small">${when(action.ts)}</span>` +
+    `<span class="spacer"></span><button class="mini" type="button" data-dismiss>Dismiss</button></div>` +
+    (action.message ? `<p>${esc(action.message)}</p>` : "") +
+    fixHtml(action) +
+    (action.log_path ? `<p class="muted small">This attempt and the raw Tailscale output are in the local tunnel log:<br><code class="path">${esc(action.log_path)}</code></p>` : "");
+  box.hidden = false;
+  wireFixButtons(box, action);
+  box.querySelector("[data-dismiss]").onclick = async () => {
+    try {
+      const out = await api("/api/admin/tunnel/dismiss", {id: action.id});
+      if (state) state.tunnel_action = out.tunnel_action;
+      renderedActionId = undefined;
+      renderTunnelAction(out.tunnel_action);
+    } catch (e) { showError(e.message); }
+  };
 }
 
 function renderProfiles(profiles) {
@@ -270,9 +351,11 @@ function renderProfiles(profiles) {
     button.onclick = async () => {
       if (!confirm(`Revoke ${button.dataset.name}? They are out on the next request, even with the link.`)) return;
       try {
-        showError("");
+        clearMessages();
+        const name = button.dataset.name;
         await api("/api/admin/revoke", {id: button.dataset.revoke});
         await refresh();
+        showNotice(`${name} has been revoked. They are out on the next request, even with the link.`);
       } catch (e) { showError(e.message); }
     };
   });
@@ -314,7 +397,8 @@ async function refresh() {
   try {
     state = await api("/api/admin/state");
   } catch (e) {
-    showError("The bridge is not answering. Is mobile_server.py still running?");
+    // A failed poll must not paint over an error already on screen.
+    if (!panelError) showError("The bridge is not answering. Is mobile_server.py still running?");
     return;
   }
   const s = state.swarm;
@@ -328,7 +412,11 @@ async function refresh() {
   $("statUptime").textContent = uptime(state.uptime_s);
   $("swarmMessage").textContent = s.message || "";
   $("logPath").textContent = state.log_path;
+  $("runMode").textContent = state.running_as === "service"
+    ? "Running as a background service. No terminal needs to stay open, and it restarts itself if it fails."
+    : "Running from a terminal. To keep it up with no terminal open, stop this copy and run: python3 mobile/mobile_server.py --install-service";
   renderTunnel(state.tunnel);
+  renderTunnelAction(state.tunnel_action);
   renderProfiles(state.profiles);
   renderStats(state.stats, state.recent);
   if (pending && !pending.message) await fillPendingMessage();
@@ -336,19 +424,27 @@ async function refresh() {
 
 $("tunnelButton").onclick = async () => {
   if (busy || !state) return;
+  const wantOn = !state.tunnel.on;
   busy = true;
-  $("tunnelButton").disabled = true;
-  $("tunnelButton").textContent = state.tunnel.on ? "Turning off…" : "Turning on…";
+  tunnelBusy = wantOn ? "on" : "off";
+  clearMessages();
+  renderTunnel(state.tunnel); // Working state, so a slow call still looks alive.
   try {
-    showError("");
-    const out = await api("/api/admin/tunnel", {on: !state.tunnel.on});
+    const out = await api("/api/admin/tunnel", {on: wantOn});
     state.tunnel = out.tunnel;
-    renderTunnel(out.tunnel);
+    state.tunnel_action = out.tunnel_action;
+    renderedActionId = undefined;
+    renderTunnelAction(out.tunnel_action);
     if (pending && !pending.message) await fillPendingMessage();
   } catch (e) {
     showError(e.message);
   } finally {
     busy = false;
+    tunnelBusy = null;
+    renderTunnel(state.tunnel);
+    // Refresh live status right away. It may well say a plain "off" after
+    // a failed start, and that is fine now: the result box above is held
+    // apart from status and stays until dismissed or the next press.
     await refresh();
   }
 };
@@ -359,7 +455,7 @@ $("createForm").onsubmit = async event => {
   const name = $("newName").value.trim();
   if (!name) return;
   try {
-    showError("");
+    clearMessages();
     $("createButton").disabled = true;
     const out = await api("/api/admin/profiles", {
       name,

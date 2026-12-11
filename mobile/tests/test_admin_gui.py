@@ -53,7 +53,10 @@ elif args == ["funnel", "status", "--json"]:
 elif args[:2] == ["funnel", "--bg"]:
     error = state.get("enable_error")
     if error == "permission":
-        print("Access denied: serve config denied; set an operator or run as root", file=sys.stderr)
+        # Exact wording from Paul's laptop, first real Turn link on.
+        print("sending serve config: Access denied: serve config denied. "
+              "Use 'sudo tailscale funnel --bg 8488'. To not require root, "
+              "use 'sudo tailscale set --operator=$USER' once.", file=sys.stderr)
         raise SystemExit(1)
     if error == "not_enabled":
         print("Funnel is not enabled on your tailnet. To enable, visit: "
@@ -298,3 +301,192 @@ def test_stats_and_recent_from_fixture_log_without_conversation_text(panel, tmp_
 def test_admin_text_has_no_em_dashes():
     for name in ("admin.html", "mobile_server.py"):
         assert "—" not in (HERE.parents[0] / name).read_text(encoding="utf-8"), name
+
+
+def test_failed_link_press_survives_status_polls_until_dismissed(panel, tmp_path, monkeypatch):
+    # Paul's first real run: the failure flashed away because the refresh
+    # right after the press reported a plain "off" and painted over it.
+    FakeTailscale(tmp_path, monkeypatch, enable_error="permission")
+    code, _, body = panel.request("POST", "/api/admin/tunnel", {"on": True})
+    assert code == 200, body
+    action = json.loads(body)["tunnel_action"]
+    assert action["ok"] is False and action["action"] == "on"
+    assert action["state"] == "permission"
+    assert action["fix_command"] == "sudo tailscale set --operator=$USER"
+    assert "sudo tailscale set --operator=$USER" in action["fix"]
+    assert "serve config denied" in action["detail"]
+    assert "sending serve config" in action["detail"]
+
+    for _ in range(3):  # Poll after poll, live status says off every time.
+        state = panel.state()
+        assert state["tunnel"]["state"] == "off"
+        assert state["tunnel_action"] == action
+
+    # The raw attempt is on disk too, readable with the panel long closed.
+    log_path = Path(state["tunnel_log_path"])
+    assert log_path.name == "mobile-chat-tunnel.jsonl"
+    entries = [json.loads(x) for x in log_path.read_text().splitlines()]
+    attempt = next(e for e in entries if e["event"] == "tunnel_action")
+    assert attempt["ok"] is False and attempt["result"]["id"] == action["id"]
+    enable = next(r for r in attempt["runs"] if r["command"][:3] == ["tailscale", "funnel", "--bg"])
+    assert enable["returncode"] == 1 and "Access denied" in enable["stderr"]
+    assert panel.bridge.config.pin not in log_path.read_text()
+
+    # A bridge restart brings the undismissed failure back.
+    restored = mobile.TailscaleFunnel(8488, log_path)
+    assert restored.last_action() == action
+
+    code, _, body = panel.request("POST", "/api/admin/tunnel/dismiss", {"id": action["id"]})
+    assert code == 200 and json.loads(body)["tunnel_action"] is None
+    assert panel.state()["tunnel_action"] is None
+    assert mobile.TailscaleFunnel(8488, log_path).last_action() is None
+
+
+def test_enable_url_stays_and_next_press_supersedes(panel, tmp_path, monkeypatch):
+    fake = FakeTailscale(tmp_path, monkeypatch, enable_error="not_enabled")
+    _, _, body = panel.request("POST", "/api/admin/tunnel", {"on": True})
+    action = json.loads(body)["tunnel_action"]
+    assert action["state"] == "not_enabled"
+    # The exact page tailscale printed, not a generic console link.
+    assert action["help_url"] == "https://login.tailscale.com/f/funnel?node=abc123"
+    assert action["policy_url"].startswith("https://login.tailscale.com/")
+    assert "MagicDNS" in action["message"] and "not enabled" in action["detail"]
+    assert panel.state()["tunnel_action"] == action
+    assert panel.state()["tunnel_action"] == action
+
+    fake.state["enable_error"] = None
+    fake.save()
+    _, _, body = panel.request("POST", "/api/admin/tunnel", {"on": True})
+    newer = json.loads(body)["tunnel_action"]
+    assert newer["id"] != action["id"] and newer["ok"] is True
+    assert newer["url"] == f"https://{HOST}/"
+    state = panel.state()
+    assert state["tunnel"]["state"] == "on" and state["tunnel_action"] == newer
+    # Dismissing a stale id cannot clear the newer result.
+    _, _, body = panel.request("POST", "/api/admin/tunnel/dismiss", {"id": action["id"]})
+    assert json.loads(body)["tunnel_action"] == newer
+    entries = [json.loads(x) for x in Path(state["tunnel_log_path"]).read_text().splitlines()]
+    assert [e["ok"] for e in entries if e["event"] == "tunnel_action"] == [False, True]
+
+
+def test_panel_results_persist_and_button_shows_working(panel, tmp_path, monkeypatch):
+    FakeTailscale(tmp_path, monkeypatch)
+    code, _, _ = panel.bridge.request("POST", "/api/admin/tunnel/dismiss", {}, cookie=False)
+    assert code == 404  # Still nothing admin on the chat port.
+    page = (HERE.parents[0] / "admin.html").read_text(encoding="utf-8")
+    for needle in ("tunnelResult", "renderTunnelAction(state.tunnel_action)",
+                   "Copy command", "data-dismiss", "errorDismiss", "noticeDismiss",
+                   "Turning link on", "Asking Tailscale", "aria-busy",
+                   "The link did not turn on", "What Tailscale said"):
+        assert needle in page, needle
+    # No timer hides a result or an error. The only timer left is the poll
+    # and the brief "Copied" label on a copy button.
+    assert page.count("setTimeout") == 1 and "Copied" in page
+
+
+FAKE_SYSTEMCTL = '''
+import json, os, sys
+log = os.environ["FAKE_SYSTEMCTL_LOG"]
+state_path = os.environ["FAKE_SYSTEMCTL_STATE"]
+state = json.load(open(state_path)) if os.path.exists(state_path) else {"active": False}
+args = sys.argv[1:]
+with open(log, "a") as h:
+    h.write(json.dumps(args) + "\\n")
+assert args[0] == "--user", args
+cmd = args[1]
+if os.environ.get("FAKE_SYSTEMCTL_NO_USER") and cmd == "show-environment":
+    print("Failed to connect to user scope bus", file=sys.stderr)
+    raise SystemExit(1)
+if cmd == "is-active":
+    raise SystemExit(0 if state["active"] else 3)
+if cmd in ("start", "restart"):
+    state["active"] = True
+if cmd == "stop":
+    state["active"] = False
+json.dump(state, open(state_path, "w"))
+'''
+
+
+def _fake_systemctl(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    bindir = tmp_path / "svc-bin"
+    bindir.mkdir(exist_ok=True)
+    binary = bindir / "systemctl"
+    binary.write_text(f"#!{sys.executable}\n" + FAKE_SYSTEMCTL)
+    binary.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bindir))
+    monkeypatch.setenv("FAKE_SYSTEMCTL_LOG", str(tmp_path / "systemctl.log"))
+    monkeypatch.setenv("FAKE_SYSTEMCTL_STATE", str(tmp_path / "systemctl.json"))
+    return home
+
+
+def _free_port():
+    import socket
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def test_install_and_uninstall_user_service(tmp_path, monkeypatch, capsys):
+    home = _fake_systemctl(tmp_path, monkeypatch)
+    port, admin = _free_port(), _free_port()
+    config = tmp_path / "mobile-chat.json"
+    assert mobile.main(["--install-service", "--port", str(port),
+                        "--admin-port", str(admin), "--config", str(config)]) == 0
+    out = capsys.readouterr().out
+    assert f"http://127.0.0.1:{admin}/" in out
+    assert "loginctl enable-linger $USER" in out  # Printed, never run for him.
+    assert "systemctl --user status swarmnet-mobile" in out
+    assert "journalctl --user -u swarmnet-mobile -f" in out
+
+    unit = home / ".config/systemd/user/swarmnet-mobile.service"
+    text = unit.read_text()
+    script = (HERE.parents[0] / "mobile_server.py").resolve()
+    assert f"ExecStart={Path(sys.executable).resolve()} {script} " in text
+    assert f"WorkingDirectory={script.parent}" in text
+    assert f"--port {port}" in text and f"--admin-port {admin}" in text
+    assert f"--config {config}" in text
+    assert "Restart=on-failure" in text and "WantedBy=default.target" in text
+    assert "SWARMNET_MOBILE_RUN=service" in text
+    calls = [json.loads(x) for x in (tmp_path / "systemctl.log").read_text().splitlines()]
+    assert ["--user", "daemon-reload"] in calls
+    assert ["--user", "enable", "swarmnet-mobile.service"] in calls
+    assert ["--user", "start", "swarmnet-mobile.service"] in calls
+
+    assert mobile.main(["--uninstall-service"]) == 0
+    assert not unit.exists()
+    calls = [json.loads(x) for x in (tmp_path / "systemctl.log").read_text().splitlines()]
+    assert ["--user", "stop", "swarmnet-mobile.service"] in calls
+    assert ["--user", "disable", "swarmnet-mobile.service"] in calls
+
+
+def test_service_missing_or_unavailable_systemd_is_plain(tmp_path, monkeypatch, capsys):
+    home = tmp_path / "home"; home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    empty = tmp_path / "empty"; empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+    assert mobile.main(["--install-service"]) == 1
+    out = capsys.readouterr().out
+    assert "systemctl was not found" in out and "no fragile daemon hack" in out
+    assert not (home / ".config/systemd/user/swarmnet-mobile.service").exists()
+
+    _fake_systemctl(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_SYSTEMCTL_NO_USER", "1")
+    assert mobile.main(["--install-service"]) == 1
+    assert "user scope bus" in capsys.readouterr().out
+    assert not (home / ".config/systemd/user/swarmnet-mobile.service").exists()
+
+
+def test_install_refuses_while_terminal_copy_holds_the_ports(panel, tmp_path, monkeypatch, capsys):
+    _fake_systemctl(tmp_path, monkeypatch)
+    assert mobile.main([
+        "--install-service",
+        "--port", str(panel.bridge.server.server_address[1]),
+        "--admin-port", str(panel.admin.server_address[1])]) == 1
+    out = capsys.readouterr().out
+    assert "already appears to be running" in out and "Ctrl+C" in out
+    assert panel.state()["running_as"] == "terminal"

@@ -44,9 +44,52 @@ python3 mobile/mobile_server.py
 That one command starts everything: the chat bridge and the owner panel.
 The bridge uses only the Python standard library. It prints the phone URL,
 the owner panel address, the six digit owner PIN, the active invite count,
-and the local test log path. The owner PIN is unlimited. Keep the bridge terminal running while it
-is in use. Press Ctrl+C to stop it. This slice does not install a background
-service.
+and the local test log path. The owner PIN is unlimited. Press Ctrl+C to
+stop it, or install it as a background service so no terminal has to stay
+open at all.
+
+### Run it in the background, no terminal open
+
+On the Ubuntu laptop, once, from the checkout root. Stop any terminal copy
+first with Ctrl+C, the installer will say so if one still holds the ports:
+
+```bash
+python3 mobile/mobile_server.py --install-service
+```
+
+That installs a systemd user service named `swarmnet-mobile`, enables it,
+starts it, and prints the owner panel address. No root, nothing runs sudo.
+The Python path, checkout path, ports, and config are resolved from the
+actual checkout and the options you passed, never hard-coded. It restarts
+itself if it fails, and the panel shows whether the bridge is running as a
+service or from a terminal. The panel does not care which.
+
+The few commands that matter:
+
+```bash
+systemctl --user status swarmnet-mobile
+systemctl --user restart swarmnet-mobile
+systemctl --user stop swarmnet-mobile
+journalctl --user -u swarmnet-mobile -f
+```
+
+A user service starts at login. After a reboot it comes up when you log in.
+If you want it up before login too, run this once yourself:
+
+```bash
+loginctl enable-linger $USER
+```
+
+Remove it cleanly, invites and logs kept:
+
+```bash
+python3 mobile/mobile_server.py --uninstall-service
+```
+
+This slice is Linux only, because the bridge runs on the Ubuntu coordinator
+laptop. If systemd user services are unavailable, the installer says so in
+plain words, installs nothing, and prints the direct command to use with
+that system's own login autostart instead of a fragile daemon hack.
 
 The saved owner PIN and cookie secret live in
 `~/.swarmnet/mobile-chat.json`. Named invite hashes and usage counts live in
@@ -246,7 +289,18 @@ Under the hood the panel runs `tailscale funnel --bg 8488` to turn the link
 on, reads `tailscale status --json` and `tailscale funnel status --json` for
 the truth, and removes only its own root route to turn the link off. Kill
 switches, in order of size: revoke one name, turn the link off in the panel,
-or stop the bridge with Ctrl+C.
+or stop the bridge.
+
+A Turn link on or off result stays in the panel until it is dismissed or
+the next press replaces it. Live status polls refresh what tailscale
+reports now, often a plain "off" after a failed start, and they can never
+paint over why the press failed. The kept result shows the plain words, the
+exact fix with a copy button for any command, the Tailscale page tailscale
+itself asked for, and what tailscale printed. Every attempt and its raw
+tailscale output, private values scrubbed, is also appended to
+`~/.swarmnet/mobile-chat-tunnel.jsonl`, so the last failure can still be
+read with the panel closed, and an undismissed result comes back after a
+bridge restart.
 
 ## Proxy headers and cookies
 
