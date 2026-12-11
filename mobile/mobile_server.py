@@ -21,8 +21,11 @@ import hmac
 import ipaddress
 import json
 import os
+import re
 import secrets
+import shutil
 import socket
+import subprocess
 import threading
 import time
 import urllib.error
@@ -708,6 +711,7 @@ class MobileServer(ThreadingHTTPServer):
         self.generation_gate = GenerationGate(max_generations)
         self.event_log = EventLog(config.event_log_path)
         self.last_swarm_state: dict | None = None
+        self.started_at = time.monotonic()
         super().__init__(address, MobileHandler)
 
 
@@ -952,17 +956,7 @@ class MobileHandler(BaseHTTPRequestHandler):
 
     # ---------- coordinator calls, loopback only ----------
     def _coordinator_json(self, path: str, timeout: float = 8.0) -> dict:
-        req = urllib.request.Request(
-            self.server.config.coordinator_url + path,
-            method="GET",
-            headers={"Accept": "application/json", "User-Agent": "SwarmNet-MobileBridge/0.1"},
-        )
-        # No Origin header is forwarded. The request is made by this bridge
-        # on the coordinator PC, to a loopback coordinator URL, so the
-        # coordinator local-only check sees the truth.
-        with urllib.request.urlopen(req, timeout=timeout) as response:
-            data = json.loads(response.read(MAX_BODY) or b"{}")
-        return data if isinstance(data, dict) else {}
+        return fetch_coordinator_json(self.server.config, path, timeout)
 
     def _status(self) -> None:
         access = self._require_access()
@@ -1270,6 +1264,504 @@ class MobileHandler(BaseHTTPRequestHandler):
             self._error(HTTPStatus.NOT_FOUND, "Not found.")
 
 
+# ---------- Tailscale Funnel, the one public link ----------
+#
+# Funnel is the only tunnel this bridge manages. Tailscale is already on the
+# coordinator PC, the HTTPS link is stable, answers stream live, and it is
+# free. The connected Cloudflare account has no domain and no tunnel, and a
+# Cloudflare quick tunnel link changes every restart and cannot stream, so
+# cloudflared management is deliberately not built here.
+
+TAILNET_DNS_URL = "https://login.tailscale.com/admin/dns"
+TAILNET_POLICY_URL = "https://login.tailscale.com/admin/acls"
+
+
+def _classify_tailscale_error(text: str) -> str:
+    low = text.casefold()
+    if any(x in low for x in ("access denied", "permission denied", "must be root",
+                              "operator", "sudo", "not authorized to")):
+        return "permission"
+    if any(x in low for x in ("not enabled", "node attribute", "magicdns",
+                              "https certificates", "certificates are not enabled",
+                              "funnel is not available", "not allowed to use funnel")):
+        return "not_enabled"
+    if any(x in low for x in ("needslogin", "needs login", "not logged in",
+                              "logged out", "no state", "stopped")):
+        return "not_signed_in"
+    return "error"
+
+
+def _tunnel_guidance(state: str, detail: str = "") -> dict:
+    """Plain words for every tunnel state, plus the exact fix when one exists."""
+    if state == "on":
+        return {"message": "The public link is on. Anyone with the link still needs their own private code."}
+    if state == "off":
+        return {"message": "The public link is off. The chat still works at home and through private Tailscale."}
+    if state == "not_installed":
+        return {"message": "Tailscale was not found on this PC, so there is no public link to turn on.",
+                "fix": "Install Tailscale on this PC and sign in, then reload this panel."}
+    if state == "not_signed_in":
+        return {"message": "Tailscale is installed but not signed in and running on this PC.",
+                "fix": "Run: tailscale up"}
+    if state == "permission":
+        return {"message": "Tailscale needs permission before this panel can manage the public link.",
+                "fix": "Run this once in a terminal, then try again: sudo tailscale set --operator=$USER"}
+    if state == "not_enabled":
+        return {"message": ("Tailscale Funnel is not switched on for this tailnet yet. In the "
+                            "Tailscale admin console, turn on MagicDNS and HTTPS certificates "
+                            "on the DNS page, and allow the funnel node attribute in the "
+                            "access policy."),
+                "fix": "Admin console, DNS page first, then Access controls.",
+                "help_url": TAILNET_DNS_URL, "policy_url": TAILNET_POLICY_URL}
+    if state == "other_service":
+        return {"message": ("Something else on this PC already uses the public Tailscale link. "
+                            "SwarmNet will not replace it. Turn that service's Funnel route "
+                            "off first if this chat should have the link.")}
+    return {"message": "Tailscale did not answer as expected." + (f" It said: {detail}" if detail else "")}
+
+
+class TailscaleFunnel:
+    """Read and switch the one Funnel route that points at the chat bridge.
+
+    A URL is only ever reported when tailscale itself reported the route.
+    Nothing here runs sudo, and a route belonging to another local service
+    is never replaced or removed.
+    """
+
+    def __init__(self, chat_port: int):
+        self.chat_port = int(chat_port)
+        self._cache: tuple[float, dict] | None = None
+        self._lock = threading.RLock()
+
+    def _run(self, args: list[str], timeout: float = 15.0) -> tuple[int, str, str] | None:
+        binary = shutil.which("tailscale")
+        if not binary:
+            return None
+        try:
+            done = subprocess.run([binary, *args], capture_output=True, text=True,
+                                  timeout=timeout)
+            return done.returncode, done.stdout or "", done.stderr or ""
+        except subprocess.TimeoutExpired as e:
+            out = e.stdout.decode() if isinstance(e.stdout, bytes) else (e.stdout or "")
+            err = e.stderr.decode() if isinstance(e.stderr, bytes) else (e.stderr or "")
+            return 124, out, err or "tailscale took too long to answer"
+        except OSError as e:
+            return 1, "", str(e)
+
+    def _state(self, state: str, url: str | None = None, detail: str = "",
+               public_port: int = 443, help_url: str | None = None) -> dict:
+        out = {"state": state, "on": state == "on", "url": url,
+               "public_port": public_port, **_tunnel_guidance(state, detail)}
+        if help_url:
+            out["help_url"] = help_url
+        return out
+
+    def status(self, force: bool = False) -> dict:
+        with self._lock:
+            if not force and self._cache and time.monotonic() - self._cache[0] < 3.0:
+                return dict(self._cache[1])
+            result = self._status_uncached()
+            self._cache = (time.monotonic(), result)
+            return dict(result)
+
+    def _status_uncached(self) -> dict:
+        run = self._run(["status", "--json"])
+        if run is None:
+            return self._state("not_installed")
+        code, out, err = run
+        if code != 0:
+            text = (err or out).strip()
+            return self._state(_classify_tailscale_error(text), detail=text[:240])
+        try:
+            node = json.loads(out or "{}")
+        except ValueError:
+            return self._state("error", detail="its status was not understood")
+        backend = str(node.get("BackendState") or "")
+        if backend != "Running":
+            return self._state("not_signed_in")
+        tailnet = node.get("CurrentTailnet") or {}
+        if tailnet.get("MagicDNSEnabled") is False:
+            return self._state("not_enabled")
+
+        run = self._run(["funnel", "status", "--json"])
+        if run is None:
+            return self._state("not_installed")
+        code, out, err = run
+        if code != 0:
+            text = (err or out).strip()
+            # An empty serve config is simply off on some Tailscale versions.
+            if "no serve config" in text.casefold() or "not running" in text.casefold():
+                return self._state("off")
+            return self._state(_classify_tailscale_error(text), detail=text[:240])
+        try:
+            config = json.loads(out or "{}") or {}
+        except ValueError:
+            return self._state("error", detail="its funnel status was not understood")
+        return self._parse_funnel_config(config)
+
+    def _parse_funnel_config(self, config: dict) -> dict:
+        allow = config.get("AllowFunnel") or {}
+        web = config.get("Web") or {}
+        other = None
+        for host_port, site in web.items():
+            if not isinstance(site, dict) or not allow.get(host_port):
+                continue
+            handlers = site.get("Handlers") or {}
+            root = handlers.get("/") or {}
+            proxy = str(root.get("Proxy") or "")
+            if not proxy:
+                continue
+            host, _, port_text = str(host_port).rpartition(":")
+            try:
+                public_port = int(port_text)
+            except ValueError:
+                host, public_port = str(host_port), 443
+            target_port = urlparse(proxy).port
+            if target_port == self.chat_port:
+                suffix = "" if public_port == 443 else f":{public_port}"
+                return self._state("on", url=f"https://{host}{suffix}/",
+                                   public_port=public_port)
+            other = self._state("other_service", public_port=public_port)
+        return other or self._state("off")
+
+    def _after_change(self, run: tuple[int, str, str] | None) -> dict:
+        if run is None:
+            return self._state("not_installed")
+        code, out, err = run
+        self._cache = None
+        if code == 0:
+            return self.status(force=True)
+        text = (err or out).strip()
+        state = _classify_tailscale_error(text)
+        # First-time Funnel setup often prints the exact admin page to open.
+        match = re.search(r"https://login\.tailscale\.com/\S+", text)
+        return self._state(state, detail=text[:240],
+                           help_url=match.group(0).rstrip(").,") if match else None)
+
+    def enable(self) -> dict:
+        with self._lock:
+            current = self._status_uncached()
+            if current["state"] in {"on", "other_service", "not_installed",
+                                    "not_signed_in", "not_enabled"}:
+                self._cache = (time.monotonic(), current)
+                return dict(current)
+            return self._after_change(self._run(["funnel", "--bg", str(self.chat_port)],
+                                                timeout=30.0))
+
+    def disable(self) -> dict:
+        with self._lock:
+            current = self._status_uncached()
+            if current["state"] != "on":
+                self._cache = (time.monotonic(), current)
+                return dict(current)
+            port = int(current.get("public_port") or 443)
+            return self._after_change(self._run(
+                ["funnel", f"--https={port}", "--set-path=/", "off"], timeout=30.0))
+
+
+def build_invite_message(name: str, link: str, code: str) -> str:
+    """The ready-to-send tester message. Only built around a real link."""
+    return (
+        f"Hi {name}, want to test SwarmNet Chat?\n\n"
+        "SwarmNet pools spare PCs into one AI swarm, so a model too big for "
+        "one machine can run split across several. Right now it is a small "
+        "closed test running on Paul's own PCs.\n\n"
+        f"Link: {link}\n"
+        f"Your private code: {code}\n\n"
+        "Open the link, enter the code once, and chat. You can add it to "
+        "your home screen like an app.\n\n"
+        "The honest part: chats are logged with your name on Paul's "
+        "coordinator PC so he can see what works and improve it, so do not "
+        "send anything private. Answers may be slow, or unavailable when "
+        "the PCs are busy or off. Tell Paul what felt good and what broke."
+    )
+
+
+def fetch_coordinator_json(config: MobileConfig, path: str, timeout: float = 8.0) -> dict:
+    req = urllib.request.Request(
+        config.coordinator_url + path,
+        method="GET",
+        headers={"Accept": "application/json", "User-Agent": "SwarmNet-MobileBridge/0.1"},
+    )
+    # No Origin header is forwarded. The request is made by this bridge
+    # on the coordinator PC, to a loopback coordinator URL, so the
+    # coordinator local-only check sees the truth.
+    with urllib.request.urlopen(req, timeout=timeout) as response:
+        data = json.loads(response.read(MAX_BODY) or b"{}")
+    return data if isinstance(data, dict) else {}
+
+
+# ---------- owner panel, loopback only, never on the chat port ----------
+#
+# Funnel traffic arrives at the chat bridge from loopback, so a loopback
+# check on the chat port cannot tell Paul's browser from the internet. The
+# panel therefore lives on its own port bound to 127.0.0.1, and the tunnel
+# only ever exposes the chat port. Admin routes do not exist on the chat
+# port at all.
+
+class AdminServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, port: int, bridge: MobileServer):
+        self.bridge = bridge
+        self.funnel = TailscaleFunnel(bridge.server_address[1])
+        super().__init__(("127.0.0.1", int(port)), AdminHandler)
+
+
+class AdminHandler(BaseHTTPRequestHandler):
+    server: AdminServer
+    server_version = "SwarmNetMobileAdmin/0.1"
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args) -> None:
+        pass
+
+    @property
+    def bridge(self) -> MobileServer:
+        return self.server.bridge
+
+    def _send(self, code: int, body: bytes, content_type: str) -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+            "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+            "connect-src 'self'; base-uri 'none'; form-action 'self'; "
+            "frame-ancestors 'none'",
+        )
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _json(self, code: int, obj: dict) -> None:
+        self._send(code, json.dumps(obj, separators=(",", ":")).encode(),
+                   "application/json; charset=utf-8")
+
+    def _error(self, code: int, message: str) -> None:
+        self.close_connection = True
+        self._json(code, {"error": message})
+
+    def _same_site_post(self) -> bool:
+        # Same brake as the chat page: a custom header a cross-site browser
+        # request cannot add without a CORS preflight this server never
+        # grants, plus an exact Origin match when one is present.
+        if self.headers.get("X-SwarmNet-Admin") != "1":
+            self._error(HTTPStatus.FORBIDDEN, "Open the owner panel from this PC and try again.")
+            return False
+        origin = self.headers.get("Origin")
+        if origin and urlparse(origin).netloc.lower() != (self.headers.get("Host") or "").lower():
+            self._error(HTTPStatus.FORBIDDEN, "Open the owner panel from this PC and try again.")
+            return False
+        return True
+
+    def _read_json(self) -> dict | None:
+        if (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
+            self._error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "The request was not understood.")
+            return None
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0 or length > 64 << 10:
+            self._error(HTTPStatus.BAD_REQUEST, "The request was not understood.")
+            return None
+        try:
+            data = json.loads(self.rfile.read(length) or b"{}")
+        except (ValueError, UnicodeDecodeError):
+            self._error(HTTPStatus.BAD_REQUEST, "The request was not understood.")
+            return None
+        if not isinstance(data, dict):
+            self._error(HTTPStatus.BAD_REQUEST, "The request was not understood.")
+            return None
+        return data
+
+    def _swarm(self) -> dict:
+        config = self.bridge.config
+        try:
+            chat = fetch_coordinator_json(config, "/api/chat/status", timeout=4.0)
+        except Exception:
+            return {"connected": False, "nodes_online": None, "model": None,
+                    "model_state": "coordinator_down", "model_available": False,
+                    "message": "The coordinator is not answering. Start SwarmNet on this PC."}
+        nodes_online = None
+        try:
+            snapshot = fetch_coordinator_json(config, "/api/mobile/public-snapshot", timeout=4.0)
+            count = snapshot.get("nodes_online")
+            if isinstance(count, int) and not isinstance(count, bool) and count >= 0:
+                nodes_online = count
+        except Exception:
+            pass
+        available = chat.get("available") is True
+        if available:
+            state, message = "ready", "Coordinator answering. The model can answer."
+        elif chat.get("serving") is True:
+            state, message = "loading", "Coordinator answering. The model is still loading."
+        else:
+            state, message = "not_serving", "Coordinator answering. No model is being served yet."
+        return {"connected": True, "nodes_online": nodes_online,
+                "model": str(chat.get("model") or "") or None, "model_state": state,
+                "model_available": available, "message": message}
+
+    def _state(self) -> dict:
+        events = self.bridge.event_log.read()
+        summary = summarize_events(events)
+        by_name = {row["user"]: row for row in summary["users"]}
+        profiles = []
+        for record in self.bridge.invites.list():
+            row = by_name.get(str(record.get("name") or ""), {})
+            profiles.append({
+                "id": str(record.get("id") or ""),
+                "name": str(record.get("name") or ""),
+                "state": InviteStore.state(record),
+                "used": int(record.get("used") or 0),
+                "message_cap": int(record.get("message_cap") or 0),
+                "per_hour_cap": int(record.get("per_hour_cap") or 0),
+                "created_at": int(record.get("created_at") or 0),
+                "expires_at": int(record.get("expires_at") or 0),
+                "redeemed": bool(record.get("redeemed_at")),
+                "last_active": row.get("last_active") or None,
+            })
+        profiles.sort(key=lambda x: (x["state"] != "active", x["name"].casefold()))
+        recent = [
+            {"ts": e.get("ts"), "user": str(e.get("user") or "Unknown"),
+             "event": str(e.get("event") or "")}
+            for e in events[-20:][::-1]
+        ]
+        return {
+            "swarm": self._swarm(),
+            "tunnel": self.server.funnel.status(),
+            "uptime_s": round(time.monotonic() - self.bridge.started_at),
+            "chat_port": self.bridge.server_address[1],
+            "profiles": profiles,
+            "stats": summary,
+            "recent": recent,
+            "log_path": str(self.bridge.config.event_log_path),
+            "defaults": {"days": DEFAULT_INVITE_DAYS,
+                         "messages": DEFAULT_INVITE_MESSAGES,
+                         "per_hour": DEFAULT_INVITE_PER_HOUR},
+        }
+
+    def _create_profile(self) -> None:
+        data = self._read_json()
+        if data is None:
+            return
+        try:
+            record, code = self.bridge.invites.create(
+                str(data.get("name") or ""),
+                int(data.get("days") or DEFAULT_INVITE_DAYS),
+                int(data.get("messages") or DEFAULT_INVITE_MESSAGES),
+                int(data.get("per_hour") or DEFAULT_INVITE_PER_HOUR),
+            )
+        except (ValueError, TypeError) as e:
+            self._error(HTTPStatus.BAD_REQUEST, str(e) or "That profile was not understood.")
+            return
+        self.bridge.event_log.write(
+            "code_created", record["name"], "tester", record["id"],
+            expires_at=record["expires_at"], message_cap=record["message_cap"],
+            per_hour_cap=record["per_hour_cap"])
+        tunnel = self.server.funnel.status()
+        self._json(HTTPStatus.OK, {
+            "id": record["id"], "name": record["name"], "code": code,
+            "expires_at": record["expires_at"],
+            "message_cap": record["message_cap"],
+            "per_hour_cap": record["per_hour_cap"],
+            "tunnel": tunnel,
+            # A message is only composed around a link tailscale reported.
+            "invite_message": (build_invite_message(record["name"], tunnel["url"], code)
+                               if tunnel.get("on") and tunnel.get("url") else None),
+        })
+
+    def _invite_message(self) -> None:
+        """Compose the send-ready message once a real link exists.
+
+        The code travels only over this loopback panel, is never logged,
+        and the link always comes from tailscale, never from the request.
+        """
+        data = self._read_json()
+        if data is None:
+            return
+        tunnel = self.server.funnel.status()
+        if not (tunnel.get("on") and tunnel.get("url")):
+            self._json(HTTPStatus.OK, {"invite_message": None, "tunnel": tunnel})
+            return
+        name = " ".join(str(data.get("name") or "").split())[:60]
+        code = str(data.get("code") or "").strip()
+        if not name or not code:
+            self._error(HTTPStatus.BAD_REQUEST, "A name and the code shown at creation are needed.")
+            return
+        self._json(HTTPStatus.OK, {
+            "invite_message": build_invite_message(name, tunnel["url"], code),
+            "tunnel": tunnel,
+        })
+
+    def _revoke(self) -> None:
+        data = self._read_json()
+        if data is None:
+            return
+        try:
+            record = self.bridge.invites.revoke(str(data.get("id") or data.get("name") or ""))
+        except ValueError as e:
+            self._error(HTTPStatus.BAD_REQUEST, str(e))
+            return
+        self.bridge.event_log.write(
+            "code_revoked", record["name"], "tester", record["id"],
+            used=record.get("used", 0), message_cap=record.get("message_cap"))
+        self._json(HTTPStatus.OK, {"revoked": True, "id": record["id"],
+                                   "name": record["name"]})
+
+    def _tunnel(self) -> None:
+        data = self._read_json()
+        if data is None:
+            return
+        tunnel = (self.server.funnel.enable() if data.get("on") is True
+                  else self.server.funnel.disable())
+        self._json(HTTPStatus.OK, {"tunnel": tunnel})
+
+    def do_GET(self) -> None:
+        path = urlparse(self.path).path
+        if path in {"/", "/index.html", "/admin.html"}:
+            try:
+                body = (ROOT / "admin.html").read_bytes()
+            except OSError:
+                self._error(HTTPStatus.NOT_FOUND, "The owner panel page is missing.")
+                return
+            self._send(HTTPStatus.OK, body, "text/html; charset=utf-8")
+        elif path == "/icon-192.png":
+            try:
+                self._send(HTTPStatus.OK, (ROOT / "icon-192.png").read_bytes(), "image/png")
+            except OSError:
+                self._error(HTTPStatus.NOT_FOUND, "Not found.")
+        elif path == "/api/admin/state":
+            self._json(HTTPStatus.OK, self._state())
+        else:
+            self._error(HTTPStatus.NOT_FOUND, "Not found.")
+
+    def do_HEAD(self) -> None:
+        self.do_GET()
+
+    def do_POST(self) -> None:
+        if not self._same_site_post():
+            return
+        path = urlparse(self.path).path
+        if path == "/api/admin/profiles":
+            self._create_profile()
+        elif path == "/api/admin/invite-message":
+            self._invite_message()
+        elif path == "/api/admin/revoke":
+            self._revoke()
+        elif path == "/api/admin/tunnel":
+            self._tunnel()
+        else:
+            self._error(HTTPStatus.NOT_FOUND, "Not found.")
+
+
 def lan_ip() -> str:
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
@@ -1336,6 +1828,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", default="0.0.0.0",
                         help="address to listen on (default: all interfaces, for home Wi-Fi or Tailscale)")
     parser.add_argument("--port", type=int, default=8488)
+    parser.add_argument("--admin-port", type=int, default=8489,
+                        help="owner panel port, always bound to 127.0.0.1 only (default: 8489)")
     parser.add_argument("--coordinator", default=DEFAULT_COORDINATOR,
                         help="loopback coordinator URL on this PC")
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
@@ -1373,18 +1867,27 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     server = MobileServer((args.host, args.port), config, args.max_generations)
+    try:
+        admin = AdminServer(args.admin_port, server)
+    except OSError as e:
+        server.server_close()
+        print(f"The owner panel could not start on 127.0.0.1:{args.admin_port}: {e}")
+        print("Something else may already use that port. Stop it, or pass --admin-port with a free port.")
+        return 1
+    threading.Thread(target=admin.serve_forever, daemon=True, name="owner-panel").start()
     shown_host = lan_ip() if args.host in {"0.0.0.0", ""} else args.host
     active = sum(1 for x in server.invites.list() if InviteStore.state(x) == "active")
     print("SwarmNet Chat mobile bridge")
     print(f"  Phone:       http://{shown_host}:{args.port}/")
     print(f"  This PC:     http://127.0.0.1:{args.port}/")
+    print(f"  Owner panel: http://127.0.0.1:{args.admin_port}/  (this PC only, never through the tunnel)")
     print(f"  Coordinator: {config.coordinator_url} (loopback only)")
     print(f"  Owner PIN:   {config.pin}")
     print(f"  Invites:     {active} active private test code(s)")
     print(f"  Answers:     {args.max_generations} at a time across owner and testers")
     print(f"  Test log:    {config.event_log_path} (local only)")
     print("  The owner PIN is unlimited. Testers need their own private code.")
-    print("  For a tester link, use the tunnel commands in mobile/README.md.")
+    print("  Make tester profiles and turn the public Tailscale link on in the owner panel.")
     print("  Never port-forward this server. Stop the tunnel or this bridge to kill a link.")
     print("  Press Ctrl+C to stop.")
     try:
@@ -1392,6 +1895,8 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("\nStopped.")
     finally:
+        admin.shutdown()
+        admin.server_close()
         server.server_close()
     return 0
 

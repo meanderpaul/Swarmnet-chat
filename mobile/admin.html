@@ -1,0 +1,395 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#141B2D">
+<title>SwarmNet owner panel</title>
+<link rel="icon" href="/icon-192.png" type="image/png">
+<style>
+:root{
+  color-scheme:dark;
+  --ink:#141B2D; --slate:#1E2740; --panel:#1A2338; --deep:#11182A; --line:#2B3656;
+  --mist:#DCE3F2; --muted:#8A96B3; --amber:#F2B84B; --teal:#5CC8B8; --danger:#F29B8B;
+  --display:"Bahnschrift","DIN Alternate","Segoe UI",system-ui,sans-serif;
+  --text:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+  --mono:"Cascadia Mono","Consolas",ui-monospace,monospace;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--ink);color:var(--mist);font:16px/1.55 var(--text)}
+header{display:flex;align-items:center;gap:12px;padding:14px 22px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--ink);z-index:5}
+.swarm{width:30px;height:30px;position:relative;flex:none}
+.swarm i{position:absolute;width:5px;height:5px;border-radius:50%;background:var(--muted);left:12px;top:12px}
+.mark{font:600 22px/1 var(--display);letter-spacing:-.01em}
+.tag{color:var(--muted);font:600 12px var(--display);letter-spacing:.09em;text-transform:uppercase;border:1px solid var(--line);border-radius:999px;padding:4px 10px}
+header .spacer{flex:1}
+#headStatus{color:var(--muted);font:400 13px var(--display);text-align:right}
+main{max-width:980px;margin:0 auto;padding:22px 18px 60px;display:flex;flex-direction:column;gap:18px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:20px 22px}
+.card h2{font:600 13px/1.2 var(--display);letter-spacing:.09em;text-transform:uppercase;color:var(--muted);margin:0 0 12px}
+.card h3{font:600 20px/1.25 var(--display);margin:0 0 6px}
+p{margin:6px 0}
+.muted{color:var(--muted)}
+.small{font-size:13px}
+.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.spacer{flex:1}
+button{font:500 15px var(--display);cursor:pointer;border-radius:9px;padding:10px 18px;border:1px solid var(--line);background:transparent;color:var(--mist);min-height:44px}
+button:hover{border-color:var(--muted)}
+button:focus-visible,input:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
+button:disabled{opacity:.45;cursor:default}
+.primary{background:var(--amber);color:#1A1405;border-color:var(--amber);font-weight:700}
+.danger{color:var(--danger)}
+.mini{min-height:36px;padding:6px 12px;font-size:13px}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--muted);flex:none}
+.dot.on{background:var(--teal)}
+.dot.warn{background:var(--amber)}
+.linkbox{display:flex;gap:10px;align-items:center;background:var(--deep);border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-top:12px}
+.linkbox code{flex:1;min-width:0;overflow-x:auto;white-space:nowrap;font:600 15px var(--mono);color:var(--teal)}
+.fixbox{background:var(--deep);border:1px solid var(--line);border-left:3px solid var(--amber);border-radius:8px;padding:12px 14px;margin-top:12px;font-size:14px}
+.fixbox code{font:600 13px var(--mono);color:var(--amber);word-break:break-all}
+.fixbox a{color:var(--teal)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-top:6px}
+.stat{background:#141D31;border:1px solid var(--line);border-radius:14px;padding:12px 14px}
+.stat b{display:block;font:600 24px/1.15 var(--display)}
+.stat span{color:var(--muted);font-size:13px}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th{font:600 12px var(--display);letter-spacing:.07em;text-transform:uppercase;color:var(--muted);text-align:left;padding:8px 8px 8px 0;border-bottom:1px solid var(--line)}
+td{padding:10px 8px 10px 0;border-bottom:1px solid #222C47;vertical-align:top}
+tr:last-child td{border-bottom:0}
+.pill{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:1px 9px;font:600 12px var(--display);color:var(--muted)}
+.pill.active{color:var(--teal);border-color:#2C5A52}
+.pill.revoked,.pill.expired{color:var(--danger)}
+.pill.capped{color:var(--amber)}
+form.create{display:grid;grid-template-columns:2fr 1fr 1fr auto;gap:10px;align-items:end}
+label{display:block;font:600 12px var(--display);letter-spacing:.07em;text-transform:uppercase;color:var(--muted);margin-bottom:6px}
+input{width:100%;min-height:46px;background:var(--deep);color:var(--mist);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font:16px var(--text)}
+#created{display:none;margin-top:16px;background:var(--deep);border:1px solid #2C5A52;border-radius:14px;padding:16px}
+#created.open{display:block}
+#createdCode{font:700 17px var(--mono);color:var(--amber);word-break:break-all}
+#inviteMessage{white-space:pre-wrap;background:#0D1322;border:1px solid var(--line);border-radius:10px;padding:14px;font-size:14px;margin:12px 0}
+#error{display:none;color:var(--danger);border:1px solid #5A3530;background:#241A22;border-radius:12px;padding:12px 16px}
+#error.open{display:block}
+.recent{font-size:13px;color:var(--muted);display:flex;flex-direction:column;gap:4px}
+.recent b{color:var(--mist);font-weight:600}
+code.path{font:13px var(--mono);color:var(--muted);word-break:break-all}
+@media (max-width:720px){form.create{grid-template-columns:1fr 1fr}header{flex-wrap:wrap}#headStatus{width:100%;text-align:left}table{font-size:13px}}
+</style>
+</head>
+<body>
+<header>
+  <div class="swarm" id="swarm" aria-hidden="true"></div>
+  <span class="mark">SwarmNet</span>
+  <span class="tag">Owner panel</span>
+  <span class="spacer"></span>
+  <span id="headStatus" role="status">Checking the swarm…</span>
+</header>
+
+<main>
+  <div id="error" role="alert"></div>
+
+  <section class="card" aria-label="Public test link">
+    <h2>Public test link · Tailscale Funnel</h2>
+    <div class="row">
+      <span class="dot" id="tunnelDot"></span>
+      <h3 id="tunnelTitle">Checking Tailscale…</h3>
+      <span class="spacer"></span>
+      <button id="tunnelButton" type="button" class="primary" disabled>Turn link on</button>
+    </div>
+    <p class="muted" id="tunnelMessage"></p>
+    <div class="linkbox" id="linkBox" hidden>
+      <code id="publicLink"></code>
+      <button class="mini" id="copyLink" type="button">Copy link</button>
+    </div>
+    <div class="fixbox" id="tunnelFix" hidden></div>
+    <p class="muted small">One stable HTTPS link, live streaming, no port forwarding. The link only ever reaches the chat. This panel lives on a separate port on this PC only, and the tunnel cannot see it. Every tester still needs their own private code.</p>
+  </section>
+
+  <section class="card" aria-label="Swarm">
+    <h2>Swarm</h2>
+    <div class="grid">
+      <div class="stat"><b id="statNodes">…</b><span>PCs online</span></div>
+      <div class="stat"><b id="statModel">…</b><span id="statModelLabel">model</span></div>
+      <div class="stat"><b id="statMessages">…</b><span>test messages logged</span></div>
+      <div class="stat"><b id="statUptime">…</b><span>bridge uptime</span></div>
+    </div>
+    <p class="muted small" id="swarmMessage"></p>
+  </section>
+
+  <section class="card" aria-label="Tester profiles">
+    <h2>Tester profiles</h2>
+    <form class="create" id="createForm">
+      <div><label for="newName">Name</label><input id="newName" maxlength="60" placeholder="Dan" required></div>
+      <div><label for="newDays">Days</label><input id="newDays" type="number" min="1" max="90" value="14"></div>
+      <div><label for="newMessages">Messages</label><input id="newMessages" type="number" min="1" max="10000" value="200"></div>
+      <button class="primary" id="createButton" type="submit">Make profile</button>
+    </form>
+    <div id="created">
+      <h3 id="createdTitle"></h3>
+      <p class="muted small">Private code, shown once. Only its hash was saved.</p>
+      <p id="createdCode"></p>
+      <div id="inviteMessage"></div>
+      <div class="row">
+        <button class="primary" id="copyInvite" type="button">Copy invite message</button>
+        <button id="copyCode" type="button">Copy code only</button>
+        <button id="createdDone" type="button">Done</button>
+      </div>
+      <p class="muted small" id="createdNote"></p>
+    </div>
+    <div style="overflow-x:auto;margin-top:14px">
+      <table>
+        <thead><tr><th>Person</th><th>State</th><th>Messages</th><th>Last active</th><th>Expires</th><th></th></tr></thead>
+        <tbody id="profileRows"><tr><td class="muted" colspan="6">Loading…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card" aria-label="Activity">
+    <h2>Activity</h2>
+    <div style="overflow-x:auto">
+      <table>
+        <thead><tr><th>Person</th><th>Messages</th><th>Answers</th><th>Errors</th><th>Busy</th><th>Average answer</th><th>Last active</th></tr></thead>
+        <tbody id="statsRows"><tr><td class="muted" colspan="7">Loading…</td></tr></tbody>
+      </table>
+    </div>
+    <h2 style="margin-top:20px">Recent</h2>
+    <div class="recent" id="recentList"></div>
+    <p class="small" style="margin-top:14px"><span class="muted">Raw development log, local only:</span><br><code class="path" id="logPath"></code></p>
+  </section>
+</main>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let state = null;
+let pending = null; // {name, code} kept only in this page until a real link exists
+let busy = false;
+
+// Swarm dots, same mark as the chat page.
+(() => {
+  const box = $("swarm");
+  for (let i = 0; i < 9; i++) {
+    const d = document.createElement("i");
+    const a = i / 9 * Math.PI * 2;
+    d.style.transform = `translate(${Math.cos(a) * 11}px, ${Math.sin(a) * 11}px)`;
+    d.style.background = i % 3 ? "var(--muted)" : "var(--amber)";
+    box.appendChild(d);
+  }
+})();
+
+function showError(text) {
+  const box = $("error");
+  box.textContent = text || "";
+  box.classList.toggle("open", !!text);
+}
+async function api(path, data) {
+  const options = {headers: {"Accept": "application/json"}};
+  if (data !== undefined) {
+    options.method = "POST";
+    options.headers["Content-Type"] = "application/json";
+    options.headers["X-SwarmNet-Admin"] = "1";
+    options.body = JSON.stringify(data);
+  }
+  const response = await fetch(path, options);
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(body.error || "The panel did not answer as expected.");
+  return body;
+}
+async function copyText(text, button) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch (_) {
+    const area = document.createElement("textarea");
+    area.value = text; document.body.appendChild(area); area.select();
+    document.execCommand("copy"); area.remove();
+  }
+  if (button) {
+    const old = button.textContent;
+    button.textContent = "Copied";
+    setTimeout(() => { button.textContent = old; }, 1400);
+  }
+}
+function when(ts) {
+  if (!ts) return "never";
+  return new Date(ts * 1000).toLocaleString([], {month: "short", day: "numeric", hour: "numeric", minute: "2-digit"});
+}
+function uptime(seconds) {
+  if (seconds < 90) return seconds + "s";
+  if (seconds < 5400) return Math.round(seconds / 60) + "m";
+  return (seconds / 3600).toFixed(1) + "h";
+}
+function esc(text) {
+  const d = document.createElement("div");
+  d.textContent = String(text ?? "");
+  return d.innerHTML;
+}
+
+function renderTunnel(tunnel) {
+  const titles = {
+    on: "Link is on", off: "Link is off", not_installed: "Tailscale not found",
+    not_signed_in: "Tailscale is not running", permission: "Tailscale needs permission",
+    not_enabled: "Funnel is not switched on yet", other_service: "Another service has the link",
+    error: "Tailscale did not answer",
+  };
+  $("tunnelTitle").textContent = titles[tunnel.state] || "Tailscale";
+  $("tunnelMessage").textContent = tunnel.message || "";
+  $("tunnelDot").className = "dot" + (tunnel.on ? " on" : tunnel.state === "off" ? "" : " warn");
+  const button = $("tunnelButton");
+  button.disabled = busy || ["not_installed", "other_service"].includes(tunnel.state);
+  button.textContent = tunnel.on ? "Turn link off" : "Turn link on";
+  button.classList.toggle("primary", !tunnel.on);
+  $("linkBox").hidden = !(tunnel.on && tunnel.url);
+  if (tunnel.url) $("publicLink").textContent = tunnel.url;
+  const fix = $("tunnelFix");
+  if (tunnel.fix || tunnel.help_url) {
+    let html = tunnel.fix ? "<b>Fix:</b> <code>" + esc(tunnel.fix) + "</code>" : "";
+    if (tunnel.help_url) html += `<p><a href="${esc(tunnel.help_url)}" target="_blank" rel="noreferrer">Open the Tailscale admin console</a></p>`;
+    if (tunnel.policy_url) html += `<p><a href="${esc(tunnel.policy_url)}" target="_blank" rel="noreferrer">Open access controls</a> and allow the funnel node attribute.</p>`;
+    fix.innerHTML = html;
+    fix.hidden = false;
+  } else {
+    fix.hidden = true;
+  }
+}
+
+function renderProfiles(profiles) {
+  const rows = $("profileRows");
+  if (!profiles.length) {
+    rows.innerHTML = '<tr><td class="muted" colspan="6">No testers yet. Make the first profile above.</td></tr>';
+    return;
+  }
+  rows.innerHTML = profiles.map(p => `<tr>
+    <td><b>${esc(p.name)}</b>${p.redeemed ? "" : ' <span class="muted small">not opened yet</span>'}</td>
+    <td><span class="pill ${esc(p.state)}">${esc(p.state)}</span></td>
+    <td>${p.used} / ${p.message_cap}</td>
+    <td>${when(p.last_active)}</td>
+    <td>${when(p.expires_at)}</td>
+    <td style="text-align:right">${p.state === "active"
+      ? `<button class="mini danger" type="button" data-revoke="${esc(p.id)}" data-name="${esc(p.name)}">Revoke</button>` : ""}</td>
+  </tr>`).join("");
+  rows.querySelectorAll("[data-revoke]").forEach(button => {
+    button.onclick = async () => {
+      if (!confirm(`Revoke ${button.dataset.name}? They are out on the next request, even with the link.`)) return;
+      try {
+        showError("");
+        await api("/api/admin/revoke", {id: button.dataset.revoke});
+        await refresh();
+      } catch (e) { showError(e.message); }
+    };
+  });
+}
+
+function renderStats(stats, recent) {
+  const rows = $("statsRows");
+  rows.innerHTML = stats.users.length ? stats.users.map(u => `<tr>
+    <td><b>${esc(u.user)}</b> <span class="muted small">${esc(u.role || "")}</span></td>
+    <td>${u.messages}</td><td>${u.answers}</td><td>${u.errors}</td><td>${u.busy_rejections}</td>
+    <td>${u.average_answer_ms == null ? "not yet" : (u.average_answer_ms / 1000).toFixed(1) + "s"}</td>
+    <td>${when(u.last_active)}</td></tr>`).join("")
+    : '<tr><td class="muted" colspan="7">No test events logged yet.</td></tr>';
+  const labels = {
+    code_created: "profile made", code_redeemed: "opened their code", code_revoked: "revoked",
+    paired: "paired", message_sent: "sent a message", answer_completed: "got an answer",
+    stopped: "stopped an answer", error: "hit an error", busy_rejection: "found the swarm busy",
+    cap_hit: "hit a limit",
+  };
+  $("recentList").innerHTML = recent.length
+    ? recent.map(e => `<span><b>${esc(e.user)}</b> ${esc(labels[e.event] || e.event)} · ${when(e.ts)}</span>`).join("")
+    : '<span>Nothing yet.</span>';
+}
+
+async function fillPendingMessage() {
+  if (!pending || !state?.tunnel?.on) return;
+  try {
+    const out = await api("/api/admin/invite-message", {name: pending.name, code: pending.code});
+    if (out.invite_message) {
+      pending.message = out.invite_message;
+      $("inviteMessage").textContent = out.invite_message;
+      $("copyInvite").disabled = false;
+      $("createdNote").textContent = "Send the message however you normally talk to them. The code inside is theirs alone.";
+    }
+  } catch (_) { /* The next refresh tries again. */ }
+}
+
+async function refresh() {
+  try {
+    state = await api("/api/admin/state");
+  } catch (e) {
+    showError("The bridge is not answering. Is mobile_server.py still running?");
+    return;
+  }
+  const s = state.swarm;
+  $("headStatus").textContent = s.connected
+    ? `${s.nodes_online ?? "?"} PCs online · model ${s.model_state.replaceAll("_", " ")}`
+    : "Coordinator not answering";
+  $("statNodes").textContent = s.nodes_online ?? "…";
+  $("statModel").textContent = s.model_available ? "Ready" : s.model_state === "loading" ? "Loading" : "Off";
+  $("statModelLabel").textContent = s.model || "model";
+  $("statMessages").textContent = state.stats.totals.messages;
+  $("statUptime").textContent = uptime(state.uptime_s);
+  $("swarmMessage").textContent = s.message || "";
+  $("logPath").textContent = state.log_path;
+  renderTunnel(state.tunnel);
+  renderProfiles(state.profiles);
+  renderStats(state.stats, state.recent);
+  if (pending && !pending.message) await fillPendingMessage();
+}
+
+$("tunnelButton").onclick = async () => {
+  if (busy || !state) return;
+  busy = true;
+  $("tunnelButton").disabled = true;
+  $("tunnelButton").textContent = state.tunnel.on ? "Turning off…" : "Turning on…";
+  try {
+    showError("");
+    const out = await api("/api/admin/tunnel", {on: !state.tunnel.on});
+    state.tunnel = out.tunnel;
+    renderTunnel(out.tunnel);
+    if (pending && !pending.message) await fillPendingMessage();
+  } catch (e) {
+    showError(e.message);
+  } finally {
+    busy = false;
+    await refresh();
+  }
+};
+$("copyLink").onclick = e => copyText($("publicLink").textContent, e.currentTarget);
+
+$("createForm").onsubmit = async event => {
+  event.preventDefault();
+  const name = $("newName").value.trim();
+  if (!name) return;
+  try {
+    showError("");
+    $("createButton").disabled = true;
+    const out = await api("/api/admin/profiles", {
+      name,
+      days: Number($("newDays").value) || 14,
+      messages: Number($("newMessages").value) || 200,
+    });
+    pending = {name: out.name, code: out.code, message: out.invite_message};
+    $("createdTitle").textContent = `Profile ready for ${out.name}`;
+    $("createdCode").textContent = out.code;
+    $("inviteMessage").textContent = out.invite_message ||
+      "The public link is off, so there is no real link to put in the message yet. Turn the link on above and the ready-to-send message will appear here. Keep this page open, the code is only shown once.";
+    $("copyInvite").disabled = !out.invite_message;
+    $("createdNote").textContent = out.invite_message
+      ? "Send the message however you normally talk to them. The code inside is theirs alone."
+      : "";
+    $("created").classList.add("open");
+    $("newName").value = "";
+    await refresh();
+  } catch (e) {
+    showError(e.message);
+  } finally {
+    $("createButton").disabled = false;
+  }
+};
+$("copyInvite").onclick = e => { if (pending?.message) copyText(pending.message, e.currentTarget); };
+$("copyCode").onclick = e => { if (pending) copyText(pending.code, e.currentTarget); };
+$("createdDone").onclick = () => { pending = null; $("created").classList.remove("open"); };
+
+refresh();
+setInterval(() => { if (!busy) refresh(); }, 5000);
+</script>
+</body>
+</html>

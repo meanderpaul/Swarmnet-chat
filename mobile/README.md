@@ -41,9 +41,10 @@ Then, from the root of a `Swarmnet-chat` checkout on that laptop:
 python3 mobile/mobile_server.py
 ```
 
+That one command starts everything: the chat bridge and the owner panel.
 The bridge uses only the Python standard library. It prints the phone URL,
-the six digit owner PIN, the active invite count, and the local test log
-path. The owner PIN is unlimited. Keep the bridge terminal running while it
+the owner panel address, the six digit owner PIN, the active invite count,
+and the local test log path. The owner PIN is unlimited. Keep the bridge terminal running while it
 is in use. Press Ctrl+C to stop it. This slice does not install a background
 service.
 
@@ -171,80 +172,85 @@ average answer time, last active time, and totals:
 python3 mobile/mobile_server.py --stats
 ```
 
-## Share a test link with a Cloudflare quick tunnel
+## The owner panel and the one public link
 
-A Cloudflare quick tunnel is the easiest temporary test link. It is free,
-needs no port forwarding and no Cloudflare account, gives HTTPS, and prints a
-random `trycloudflare.com` URL that dies when `cloudflared` stops. HTTPS also
-lets the page install as a full PWA.
+There is one public link option, on purpose: Tailscale Funnel, managed from
+the owner panel. No second terminal and no tunnel commands to remember.
 
-One important limit: Cloudflare says quick tunnels do not support
-Server-Sent Events. The mobile page detects a `trycloudflare.com` address and
-asks the bridge for a buffered answer instead. The coordinator still streams
-to the bridge on the laptop, then the finished answer appears in the browser
-all at once. Very long generations may still hit tunnel time limits.
-Tailscale Funnel below is the better link when live token streaming matters.
+Open the panel on the coordinator PC:
 
-Install `cloudflared` on Ubuntu from Cloudflare's package repository:
-
-```bash
-sudo mkdir -p --mode=0755 /usr/share/keyrings
-curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg | sudo tee /usr/share/keyrings/cloudflare-main.gpg >/dev/null
-echo 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main' | sudo tee /etc/apt/sources.list.d/cloudflared.list
-sudo apt-get update
-sudo apt-get install -y cloudflared
-cloudflared --version
+```text
+http://127.0.0.1:8489/
 ```
 
-Start the bridge in one terminal:
+The panel shows the swarm state, PCs online, model state, and bridge uptime.
+One button turns the public link on or off. When it is on, the panel shows
+the stable HTTPS `ts.net` link tailscale actually reported, with a copy
+button. It never invents or remembers a link tailscale did not report.
+
+Make a tester profile right there: type the person's name, keep or tune the
+generous defaults, and press Make profile. The private code is shown once,
+with a ready-to-send invite message holding the link, their code, what
+SwarmNet is, and the honest closed-test note. Copy it and paste it wherever
+you normally talk to them. If the link is off when the profile is made, the
+panel says so and the message appears once a real link exists. Keep that
+page open until then, because the code is only shown once.
+
+The same panel lists every tester with usage, last active, expiry, and a
+revoke button, plus per-person stats and recent activity from the local log.
+Conversation text never appears in the panel list views. The raw log path is
+shown for deeper analysis. The CLI commands above keep working unchanged,
+and the panel and CLI share the same files and locks.
+
+### Why the panel is on its own port
+
+Funnel traffic reaches the chat bridge from loopback, so a loopback check on
+the chat port cannot tell the owner's browser from the internet. The panel
+therefore lives on a second port, 8489 by default, bound to 127.0.0.1 only.
+The tunnel only ever exposes the chat port, and admin routes do not exist on
+the chat port at all. Tests prove both halves of that.
+
+### Why Tailscale Funnel, and not Cloudflare
+
+Tailscale is already installed and signed in on the laptop. Funnel is a
+direct tunnel from that PC to one stable HTTPS link: no port forwarding, no
+new account, live token streaming, full home-screen app install, and free.
+
+The connected Cloudflare account was checked live: it has no domain and no
+tunnel, only the swarmnet-monitor Worker. A named Cloudflare tunnel would
+need a domain on that account. A Cloudflare quick tunnel needs no account,
+but its random link changes every restart, so a small group would need a new
+link constantly, and quick tunnels do not support Server-Sent Events, so
+answers cannot stream. Cloudflare can be revisited later only if a domain
+lands on that account. This bridge deliberately does not manage cloudflared.
+
+### First time Funnel setup
+
+Funnel needs MagicDNS, HTTPS certificates, and the funnel node attribute
+switched on for the tailnet. If something is missing, the panel says what,
+in plain words, and links the exact Tailscale admin console pages:
+
+- DNS page: turn on MagicDNS and HTTPS certificates.
+- Access controls: allow the funnel node attribute for this PC.
+- Permission on the laptop: if tailscale refuses the panel, run this once in
+  a terminal, then press the button again:
 
 ```bash
-python3 mobile/mobile_server.py
+sudo tailscale set --operator=$USER
 ```
 
-Start the quick tunnel in a second terminal:
+The panel never runs sudo itself. If another local service already owns the
+public Tailscale link, the panel says so and will not replace or remove it.
 
-```bash
-cloudflared tunnel --url http://127.0.0.1:8488
-```
-
-Copy the printed `https://...trycloudflare.com` URL and send it to the tester.
-Send their named private code separately. The random URL is not the security
-gate by itself; the named code, caps, rate limit, and cookie are.
-
-Kill switch: press Ctrl+C in the `cloudflared` terminal and that link is dead.
-Stopping the bridge also kills it. Revoking a name removes only that tester.
-
-## Stable link with Tailscale Funnel
-
-Tailscale Funnel gives a stable HTTPS `ts.net` URL and preserves streaming.
-It also exposes the bridge to the whole internet, with the named invite code
-as the gate. Funnel needs MagicDNS, HTTPS certificates, and the funnel node
-attribute enabled for the tailnet. The first command may print an approval
-link if those are not set up yet.
-
-With the bridge running:
-
-```bash
-sudo tailscale funnel --bg 8488
-sudo tailscale funnel status
-```
-
-Send the printed HTTPS URL and the person's private code separately.
-
-Turn the public link off:
-
-```bash
-sudo tailscale funnel --https=443 off
-```
-
-Stopping the bridge also makes the Funnel URL stop answering. Revoking a name
-removes only that tester.
+Under the hood the panel runs `tailscale funnel --bg 8488` to turn the link
+on, reads `tailscale status --json` and `tailscale funnel status --json` for
+the truth, and removes only its own root route to turn the link off. Kill
+switches, in order of size: revoke one name, turn the link off in the panel,
+or stop the bridge with Ctrl+C.
 
 ## Proxy headers and cookies
 
-`cloudflared` and Tailscale Funnel connect to the bridge from the coordinator
-PC itself. The bridge trusts `X-Forwarded-For` and `X-Forwarded-Proto` only
+Tailscale Funnel connects to the bridge from the coordinator PC itself. The bridge trusts `X-Forwarded-For` and `X-Forwarded-Proto` only
 when the direct peer is loopback. That gives the rate limiter the tester
 address behind a tunnel and adds the `Secure` cookie flag when the tunnel
 request arrived over HTTPS.
@@ -271,12 +277,11 @@ bridge on trusted home Wi-Fi or through private Tailscale.
 - If the phone cannot connect, check that the bridge is still running and
   that the coordinator PC firewall allows port 8488 on the private network.
 
-Never port-forward port 8488. For people outside the tailnet, use a quick
-tunnel or Funnel with named invite codes.
+Never port-forward port 8488. For people outside the tailnet, use the
+panel's Funnel link with named invite codes.
 
 Plain HTTP on home Wi-Fi is not encrypted, so use it only on a network you
-trust. Private Tailscale, a quick tunnel, and Funnel encrypt traffic in
-transit.
+trust. Private Tailscale and Funnel encrypt traffic in transit.
 
 ## Home screen app
 
@@ -284,8 +289,7 @@ The page includes a web app manifest, SwarmNet icons, a standalone display
 mode, and a service worker for the page shell. API calls are never cached.
 
 Full PWA installation and service workers usually require a secure context,
-such as HTTPS or localhost. A quick tunnel or Funnel HTTPS link can install
-as a full PWA. On plain home Wi-Fi HTTP, Android Chrome may offer a
+such as HTTPS or localhost. The Funnel HTTPS link can install as a full PWA. On plain home Wi-Fi HTTP, Android Chrome may offer a
 home-screen shortcut instead. Chat, pairing, drawer, saved chats, and
 streaming still work from that shortcut.
 
@@ -303,8 +307,8 @@ The page explains the common failures without stack traces:
 
 ## Honest limits
 
-- The coordinator PC and this bridge must both be running. A tunnel must also
-  be running for a public test link.
+- The coordinator PC and this bridge must both be running, and the Funnel
+  link must be on for people outside the tailnet.
 - Testers spend the owner's GPUs. Caps and the global answer limit protect
   fairness, but a small swarm can still be slow.
 - Tester chats are logged with names on the coordinator PC, with clear notice
@@ -313,15 +317,16 @@ The page explains the common failures without stack traces:
 - Saved chats are per browser. Clearing site data deletes them, and they do
   not sync with Windows Chat.
 - This slice has text chat, saved chats, search, rename, delete, status,
-  stop, streaming, buffered quick-tunnel answers, named invites, local
-  development logging, and stats. It does not yet have Windows Chat file
+  stop, streaming, named invites, local development logging, stats, and
+  the loopback-only owner panel with one-button Funnel control. It does not yet have Windows Chat file
   attachments or the code canvas.
 - A native phone app that joins the libp2p mesh directly is a later, bigger
   project.
 
 ## Tests
 
-The tests use a mock coordinator on ephemeral loopback ports. They never join
+The tests use a mock coordinator and a fake tailscale binary on PATH,
+on ephemeral loopback ports. They never join
 the live swarm, never use a public bootstrap, and never reach a real
 SwarmNet machine, Cloudflare, or Tailscale.
 
